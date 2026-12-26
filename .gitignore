@@ -1,0 +1,34 @@
+# Generated binaries and dependency cache
+*.exe
+*.dll
+*.pdb
+*.zip
+*.nupkg
+bin/
+obj/
+.deps/
+.vs/
+
+# Saved sessions, temporary browser profiles, and local configuration
+accounts.dat*
+login-*/
+*.user
+*.suo
+.env
+.env.*
+!.env.example
+*.pem
+*.pfx
+*.key
+
+# Local test artifacts and machine-specific measurements
+self-test-results.txt
+browser-test-results.txt
+preview.png
+PERFORMANCE.md
+SHA256SUMS.txt
+
+# OS files
+Thumbs.db
+Desktop.ini
+.DS_Store

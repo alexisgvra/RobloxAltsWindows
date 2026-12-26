@@ -1,0 +1,29 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Build RobloxAltsWindows",
+      "type": "process",
+      "command": "powershell.exe",
+      "args": ["-NoProfile", "-File", "${workspaceFolder}/build.ps1"],
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": "$msCompile"
+    },
+    {
+      "label": "Run RobloxAltsWindows",
+      "type": "process",
+      "command": "${workspaceFolder}/RobloxAltsWindows.exe",
+      "dependsOn": "Build RobloxAltsWindows",
+      "problemMatcher": []
+    },
+    {
+      "label": "Test RobloxAltsWindows",
+      "type": "process",
+      "command": "${workspaceFolder}/RobloxAltsWindows.exe",
+      "args": ["--self-test"],
+      "dependsOn": "Build RobloxAltsWindows",
+      "group": "test",
+      "problemMatcher": []
+    }
+  ]
+}
