@@ -22,6 +22,16 @@ try {
         Expand-Archive -LiteralPath $archive -DestinationPath $unpacked -Force
         Copy-Item -LiteralPath (Join-Path $unpacked 'lib\net462\Microsoft.Web.WebView2.Core.dll'), (Join-Path $unpacked 'lib\net462\Microsoft.Web.WebView2.WinForms.dll'), (Join-Path $unpacked 'runtimes\win-x64\native\WebView2Loader.dll') -Destination $PSScriptRoot
     }
+    $libraryHashes = @{
+        'Microsoft.Web.WebView2.Core.dll' = '93698A7F03AD4EB61E011223BB705E3C1A2A8B8D0585208B0DB3FB09C6367816'
+        'Microsoft.Web.WebView2.WinForms.dll' = 'EF557532DBB4C668CB3A0D56B8AAE45266EC7A2E175DA6C20180ABF9A97787E0'
+        'WebView2Loader.dll' = 'DD047A017443D2464760E48A135908E95A87D4B2A08E12E2B60CE54D94596044'
+    }
+    foreach ($library in $libraries) {
+        if ((Get-FileHash -LiteralPath $library -Algorithm SHA256).Hash -ne $libraryHashes[$library]) {
+            throw "Unexpected library checksum for $library. Build stopped; restore the pinned WebView2 package before continuing."
+        }
+    }
     & $compiler /nologo /target:winexe /platform:x64 /out:RobloxAltsWindows.exe /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Net.Http.dll /reference:System.Web.Extensions.dll /reference:System.Security.dll /reference:Microsoft.Web.WebView2.Core.dll /reference:Microsoft.Web.WebView2.WinForms.dll .\RobloxAltsWindows.cs
     if ($LASTEXITCODE -ne 0) { throw 'Compilation failed.' }
     Write-Output 'Built RobloxAltsWindows.exe. Double-click it to open.'

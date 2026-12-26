@@ -20,7 +20,9 @@ The app must be opened before Roblox. It does not take over or terminate existin
 
 A clean build containing only the source and build script restored its own WebView2 libraries successfully, compiled, and passed the self-test suite. The formatted source also rebuilt and passed. Tests cover place/link validation, sign-in navigation allowlists, DPAPI round-trip and corrupt-data rejection, atomic storage, automation reset on load, launch-URI encoding, target-window click messages, installed Roblox publisher verification, and form construction.
 
-Authenticated sign-in, launching multiple live Roblox accounts, acceptance of input by a Roblox game, and long-running AFK/rejoin behavior have not been verified end to end. These need interactive testing with the user's accounts. Do not describe the app as fully verified or guaranteed safe.
+Additional review added cancellation of pending launches when stopped or closed, bounded retries when the first launch fails, foreground target checks against covering windows, temporary-data isolation for the full self-test suite, stricter login URL validation, sign-in permission/protocol restrictions, and dependency DLL hash verification before building. The UI now uses a black and violet twilight theme. `--browser-test` successfully initialized the real WebView2 runtime and completed HTTPS navigation to Roblox's login page without account credentials. See `VERIFICATION.md` for current evidence.
+
+Authenticated sign-in, launching multiple live Roblox accounts, acceptance of input by a Roblox game, and long-running AFK/rejoin behavior have not been verified end to end. The user chose Steal an Anime Pack, place ID `133151378618377`, for live tests. These need interactive testing with the user's accounts. Do not describe the app as fully verified or guaranteed safe.
 
 ## GitHub preparation
 

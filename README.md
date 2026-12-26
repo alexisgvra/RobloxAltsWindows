@@ -2,6 +2,8 @@
 
 A small Windows app for your own Roblox accounts, with saved sign-ins, multiple game windows, per-account autoclickers, tiling, and relaunch after a game process exits.
 
+The interface uses a black and violet twilight theme. `VERIFICATION.md` records the local review and checks completed so far, including their limits.
+
 ## Develop in VS Code
 
 Open this folder in VS Code. The source is `RobloxAltsWindows.cs`.
@@ -33,7 +35,7 @@ Double-click **RobloxAltsWindows.exe**. Keep the three supplied DLL files beside
 
 ## Click modes
 
-The default sends ordinary Windows mouse messages to the selected account's window. It leaves the physical pointer alone. Roblox or individual games may ignore those messages. A sent-click count measures messages sent, not actions accepted by the game. Minimized windows are skipped.
+The default sends ordinary Windows mouse messages to the selected account's window. It leaves the physical pointer alone. Roblox or individual games may ignore those messages. A sent-click count measures messages sent, not actions accepted by the game. Minimized windows are skipped. Foreground clicks also check which top-level window is under the target point and skip a click if another window covers it.
 
 **Foreground clicks** uses ordinary system mouse events. It switches focus to the corresponding game window and moves the mouse. It can interfere with your own mouse use: stop it with F8 before doing other work. A click is sent only if that exact game window is in the foreground. This mode cannot deliver truly simultaneous foreground input to different windows. Windows can refuse focus changes, in which case the click is skipped. Start with a long interval and verify the position before leaving it running.
 
@@ -59,7 +61,9 @@ If saved data cannot be read, the app preserves it and stops. Close the app, mov
 
 `RobloxAltsWindows.cs` is the complete application source. Run `build.ps1` from PowerShell to compile it with the Windows .NET Framework compiler. The script restores WebView2 if required DLLs are missing; builds using existing DLLs do not download anything. The WebView2 package version used is **1.0.4443.33**, obtained from Microsoft's NuGet package.
 
-Run `RobloxAltsWindows.exe --self-test` to check input validation, navigation restrictions, DPAPI round-trip/corrupt-data rejection, atomic saves, automation reset, click targeting on a local test window, installed Roblox signature, and form creation. Results are written to `self-test-results.txt`; `preview.png` is a rendered UI preview. Self-tests do not sign into Roblox or launch game accounts. The rendering check briefly creates an off-screen form. Run tests before saving real accounts if you plan to share their output or preview.
+Run `RobloxAltsWindows.exe --self-test` to check input validation, navigation restrictions, DPAPI round-trip/corrupt-data rejection, atomic saves, automation reset, click targeting on two local test windows, pending-launch cancellation, the retry limit after an initial launch failure, the F8 message handler, installed Roblox signature, and form creation. Results are written to `self-test-results.txt`; `preview.png` is a rendered UI preview. The whole suite uses a separate temporary account-data folder and does not load real saved accounts. Self-tests do not sign into Roblox or launch game accounts. The rendering check briefly creates an off-screen form.
+
+Run `RobloxAltsWindows.exe --browser-test` to initialize WebView2 with a temporary profile and load Roblox's HTTPS sign-in page without credentials. It writes `browser-test-results.txt`. This proves browser startup and navigation only, not successful authentication or what happens after signing in. Sign-in browser settings disable password autosave, downloads, popups, external protocol launches, and site permission requests. Browser profiles are cleaned up on a best-effort basis after the window closes.
 
 This is an experimental personal app. The listed checks passed during development, but authenticated Roblox sign-in, multiple live launches, AFK behavior, and background input have not been tested end to end. Building it here does not certify it as malware-free or guarantee Roblox will permit its use. No full independent security audit was performed.
 
