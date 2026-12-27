@@ -32,7 +32,7 @@ try {
             throw "Unexpected library checksum for $library. Build stopped; restore the pinned WebView2 package before continuing."
         }
     }
-    & $compiler /nologo /target:winexe /win32icon:RobloxAltsWindows.ico /platform:x64 /out:RobloxAltsWindows.exe /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Net.Http.dll /reference:System.Web.Extensions.dll /reference:System.Security.dll /reference:System.Management.dll /reference:System.Xml.dll /reference:Microsoft.Web.WebView2.Core.dll /reference:Microsoft.Web.WebView2.WinForms.dll .\RobloxAltsWindows.cs .\GamePerformance.cs .\AccountClicker.cs
+    & $compiler /nologo /target:winexe /win32icon:TwilightMoon.ico /platform:x64 /out:RobloxAltsWindows.exe /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Net.Http.dll /reference:System.Web.Extensions.dll /reference:System.Security.dll /reference:System.Management.dll /reference:System.Xml.dll /reference:Microsoft.Web.WebView2.Core.dll /reference:Microsoft.Web.WebView2.WinForms.dll .\RobloxAltsWindows.cs .\GamePerformance.cs .\AccountClicker.cs
     if ($LASTEXITCODE -ne 0) { throw 'Compilation failed.' }
     Write-Output 'Built RobloxAltsWindows.exe. Double-click it to open.'
 } finally {
