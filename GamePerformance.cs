@@ -15,7 +15,7 @@ public sealed class LightGameSettings : IDisposable
     static readonly SemaphoreSlim gate = new SemaphoreSlim(1, 1);
     static readonly string[] names = { "FramerateCap", "GraphicsQualityLevel", "SavedQualityLevel" };
     static readonly string[] tags = { "int", "int", "token" };
-    static readonly string[] lightValues = { "15", "1", "1" };
+    static readonly string[] lightValues = { "10", "1", "1" };
     readonly string settingsPath;
     readonly Dictionary<string, string> original;
     bool disposed;
@@ -49,8 +49,9 @@ public sealed class LightGameSettings : IDisposable
                 // A client may write the light values back when it exits. Preserve the
                 // original values, while learning unrelated changes made by the user.
                 for (int i = 0; i < names.Length; i++)
-                    if (baseline[names[i]] == lightValues[i]) baseline[names[i]] = previous[names[i]];
+                    if (baseline[names[i]] == PresetValue(previous, i)) baseline[names[i]] = previous[names[i]];
             }
+            baseline["AppliedCap"] = lightValues[0];
             AtomicWrite(recovery, new JavaScriptSerializer().Serialize(baseline));
             for (int i = 0; i < names.Length; i++)
                 Set(properties, i, light ? lightValues[i] : baseline[names[i]]);
@@ -116,10 +117,17 @@ public sealed class LightGameSettings : IDisposable
         return values;
     }
 
+    static string PresetValue(Dictionary<string, string> record, int i)
+    {
+        // Older three-field recovery records were created with a 15 FPS target.
+        return i == 0 && !record.ContainsKey("AppliedCap") ? "15" : lightValues[i];
+    }
+
     static Dictionary<string, string> ReadRecovery(string path)
     {
         var values = new JavaScriptSerializer().Deserialize<Dictionary<string, string>>(File.ReadAllText(path));
-        if (values == null || values.Count != names.Length)
+        if (values == null || (values.Count != names.Length &&
+            (values.Count != names.Length + 1 || !values.ContainsKey("AppliedCap") || values["AppliedCap"] != lightValues[0])))
             throw new InvalidOperationException("The light-preset recovery file could not be read. Existing settings were preserved.");
         foreach (string name in names)
         {
@@ -154,7 +162,7 @@ public sealed class LightGameSettings : IDisposable
         var now = Read(properties);
         bool changed = false;
         for (int i = 0; i < names.Length; i++)
-            if (now[names[i]] == lightValues[i] && now[names[i]] != baseline[names[i]])
+            if (now[names[i]] == PresetValue(baseline, i) && now[names[i]] != baseline[names[i]])
             {
                 Set(properties, i, baseline[names[i]]);
                 changed = true;
@@ -241,12 +249,15 @@ public static class LightGameSettingsTests
         Directory.CreateDirectory(folder);
         string path = Path.Combine(folder, "settings.xml"), recovery = Path.Combine(folder, "recovery.json");
         const string xml = "<?xml version=\"1.0\" encoding=\"utf-8\"?><roblox version=\"4\"><Item class=\"UserGameSettings\"><Properties><int name=\"FramerateCap\">144</int><int name=\"GraphicsQualityLevel\">10</int><token name=\"SavedQualityLevel\">10</token><string name=\"Other\">keep</string></Properties></Item></roblox>";
+        File.WriteAllText(path, xml.Replace(">144<", ">15<"));
+        File.WriteAllText(recovery, new JavaScriptSerializer().Serialize(new { FramerateCap = "144", GraphicsQualityLevel = "10", SavedQualityLevel = "10" }));
+        Check(LightGameSettings.Recover(path, recovery) && Value(path, "FramerateCap") == "144", "old 15 FPS recovery records still restore");
         File.WriteAllText(path, xml);
         var acquire = LightGameSettings.Acquire(path, recovery, true, CancellationToken.None);
         finish(acquire);
         using (var lease = acquire.Result)
         {
-            Check(Value(path, "FramerateCap") == "15" && Value(path, "GraphicsQualityLevel") == "1" && Value(path, "SavedQualityLevel") == "1", "light preset uses the three scoped graphics values");
+            Check(Value(path, "FramerateCap") == "10" && Value(path, "GraphicsQualityLevel") == "1" && Value(path, "SavedQualityLevel") == "1", "light preset uses the three scoped graphics values");
             Check(Value(path, "Other") == "keep", "unrelated Roblox preferences are retained");
             using (var cancellation = new CancellationTokenSource())
             {
@@ -262,13 +273,13 @@ public static class LightGameSettingsTests
         acquire = LightGameSettings.Acquire(path, recovery, true, CancellationToken.None);
         finish(acquire);
         using (acquire.Result)
-            File.WriteAllText(path, File.ReadAllText(path).Replace(">15<", ">60<").Replace(">keep<", ">user changed<"));
+            File.WriteAllText(path, File.ReadAllText(path).Replace(">10<", ">60<").Replace(">keep<", ">user changed<"));
         Check(Value(path, "FramerateCap") == "60" && Value(path, "Other") == "user changed", "restoration preserves preferences changed manually during the lease");
 
         acquire = LightGameSettings.Acquire(path, recovery, true, CancellationToken.None);
         finish(acquire);
         acquire.Result.Dispose();
-        File.WriteAllText(path, File.ReadAllText(path).Replace(">60<", ">15<").Replace(">10<", ">1<"));
+        File.WriteAllText(path, File.ReadAllText(path).Replace(">10<", ">1<").Replace(">60<", ">10<"));
         Check(LightGameSettings.Recover(path, recovery) && Value(path, "FramerateCap") == "60" && Value(path, "GraphicsQualityLevel") == "10", "late client writes recover to the latest user preferences");
         acquire = LightGameSettings.Acquire(path, recovery, false, CancellationToken.None);
         finish(acquire);
@@ -307,6 +318,6 @@ public static class LightGameSettingsTests
         Check(!GameMemoryBudget.CanLaunch(10000, 2000, 2000), "launch admission also checks commit headroom");
         Check(GameMemoryBudget.CanLaunch(6000, 10000, 2500) && GameMemoryBudget.RequiredRamMB(2500) == 4548, "large private allocations are counted even when resident RAM was trimmed");
         Check(!GameMemoryBudget.CanLaunch(0, 0, 0), "unavailable memory readings fail closed");
-        results.Add("PASS: scoped low graphics/15-FPS target; normal quality; serialized/cancelled preference leases; recovery, user edits, missing keys and XML encodings; unsafe XML rejection; RAM and commit admission reserves");
+        results.Add("PASS: scoped low graphics/10-FPS target; normal quality; serialized/cancelled preference leases; recovery, user edits, missing keys and XML encodings; unsafe XML rejection; RAM and commit admission reserves");
     }
 }

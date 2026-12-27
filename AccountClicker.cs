@@ -105,8 +105,8 @@ public sealed class AccountClickDelivery
                         if (held) pendingMouseUp = up;
                     }
                     if (!held) return new ClickOutcome(false, "Skipped: Windows input was rejected");
-                    // At a 15 FPS target one frame is ~67 ms. Give the game a real press.
-                    await Wait(100, cancellation);
+                    // At 10 FPS a frame lasts 100 ms. Allow a full frame for both press and release.
+                    await Wait(130, cancellation);
                 }
                 finally
                 {
@@ -118,7 +118,7 @@ public sealed class AccountClickDelivery
                 if (!released) return new ClickOutcome(false, "Skipped: mouse release was rejected");
                 if (!enabled() || (mode != 0 && Foreground() != window)) return new ClickOutcome(false, "Stopped or focus changed during press");
                 if (mode != 0 && (!PointerAtTarget(window, x, y) || !Uncovered(window, x, y))) return new ClickOutcome(false, "Skipped: pointer or target changed during press");
-                if (twice && sequence == 0) await Wait(80, cancellation);
+                if (twice && sequence == 0) await Wait(120, cancellation);
             }
             return new ClickOutcome(true, mode == 0 ? "Background messages sent; verify in-game" : "Mouse sequence sent; verify in-game");
         }

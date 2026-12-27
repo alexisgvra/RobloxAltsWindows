@@ -348,6 +348,7 @@ public class Account
     public int ClickOptionsVersion;
     public bool IncludeInOverview = true, OverlayEnabled = true;
     public bool LightGame = true;
+    public int GamePresetVersion;
     public bool TakeTurns;
     public int LinkedProcessId;
     public long LinkedProcessStartedUtcTicks;
@@ -394,18 +395,28 @@ public static class Store
         var accounts = Json.Deserialize<List<Account>>(Encoding.UTF8.GetString(Open(File.ReadAllBytes(p))));
         if (accounts == null) throw new InvalidDataException("Saved accounts could not be read.");
         foreach (var account in accounts)
+        {
+            if (account.GamePresetVersion < 1)
+            {
+                account.LightGame = true;
+                account.GamePresetVersion = 1;
+            }
             if (account.ClickOptionsVersion < 1)
             {
                 account.Double = true;
                 account.ClickOptionsVersion = 1;
             }
+        }
         return accounts;
     }
 
     public static void Save(List<Account> accounts)
     {
         foreach (var account in accounts)
+        {
             if (account.ClickOptionsVersion < 1) account.ClickOptionsVersion = 1;
+            if (account.GamePresetVersion < 1) account.GamePresetVersion = 1;
+        }
         Directory.CreateDirectory(Root);
         string p = Path.Combine(Root, "accounts.dat"), t = p + ".tmp";
         File.WriteAllBytes(t, Seal(Encoding.UTF8.GetBytes(Json.Serialize(accounts))));
@@ -1687,7 +1698,7 @@ public class MainForm : Form
     Label memoryInfo = new Label { Text = "Checking available memory...", Width = 700, Height = 48 };
     DateTime nextMemoryRead;
     CheckBox lowMemory = new CheckBox { Text = "Low-memory mode: open account browsers one at a time", Checked = true, Width = 700 };
-    CheckBox lightGame = new CheckBox { Text = "Light game preset: low graphics, 15 FPS target, small playable window (next launch)", Width = 700 };
+    CheckBox lightGame = new CheckBox { Text = "Light game preset: low graphics, 10 FPS target, tiny playable window (next launch)", Width = 700 };
     bool openingBrowsers;
     int browserGeneration;
     TaskCompletionSource<bool> browserQueueCancelled;
@@ -3410,7 +3421,7 @@ public class MainForm : Form
                             if (a.LightGame && !closing)
                             {
                                 Rectangle area = Screen.FromHandle(window).WorkingArea;
-                                var size = new Size(Math.Min(680, area.Width), Math.Min(420, area.Height));
+                                var size = new Size(Math.Min(400, area.Width), Math.Min(260, area.Height));
                                 Native.PlaceWindowAsync(window, new Rectangle(area.Left + (area.Width - size.Width) / 2, area.Top + (area.Height - size.Height) / 2, size.Width, size.Height));
                             }
                             break;
@@ -4516,14 +4527,16 @@ public static class Tests
     static void VerifyIndependentClickers(List<string> results)
     {
         Check(new Account().Double, "new accounts default to double-click");
-        string legacy = "[{\"Id\":7,\"Name\":\"Legacy demo\",\"Cookie\":\"dummy-legacy\",\"Double\":false,\"Interval\":750,\"Button\":1,\"Repeat\":9}]";
+        string legacy = "[{\"LightGame\":false,\"Id\":7,\"Name\":\"Legacy demo\",\"Cookie\":\"dummy-legacy\",\"Double\":false,\"Interval\":750,\"Button\":1,\"Repeat\":9}]";
         Directory.CreateDirectory(Store.Root);
         File.WriteAllBytes(Path.Combine(Store.Root, "accounts.dat"), Store.Seal(Encoding.UTF8.GetBytes(legacy)));
         var upgraded = Store.Load().Single();
         Check(upgraded.Double && upgraded.ClickOptionsVersion == 1 && upgraded.Id == 7 && upgraded.Cookie == "dummy-legacy" && upgraded.Interval == 750 && upgraded.Button == 1 && upgraded.Repeat == 9, "legacy accounts adopt double-click without changing credentials or other click settings");
+        Check(upgraded.LightGame && new Account().LightGame, "existing and new accounts default to light games");
+        upgraded.LightGame = false;
         upgraded.Double = false;
         Store.Save(new List<Account> { upgraded });
-        Check(!Store.Load().Single().Double, "a later explicit Single choice survives reload");
+        Check(!Store.Load().Single().Double && !Store.Load().Single().LightGame, "later explicit Single and normal graphics choices survive reload");
         using (var form = new MainForm())
         {
             form.StopHotkeyReady = true; // Test adapters never move the system mouse.
@@ -4561,7 +4574,7 @@ public static class Tests
             Check(first.Clicking && second.Clicking, "selecting another account for editing does not stop other clickers");
             Finish(form.Tick());
             Check(first.Count == 1 && second.Count == 1 && first.Clicking && second.Clicking, "both per-account clickers continue after their first completed click");
-            Check(events.IndexOf("focus:101") < events.IndexOf("button:101:2") && events.Contains("wait:300") && events.Contains("wait:100"), "focus and settle occur before a frame-length mouse press");
+            Check(events.IndexOf("focus:101") < events.IndexOf("button:101:2") && events.Contains("wait:300") && events.Contains("wait:130") && events.Contains("wait:120"), "focus and settle occur before a frame-length mouse press");
             Check(events.Contains("move:101:33:44") && events.Contains("move:202:70:80") && events.Count(s => s == "button:202:8") == 2, "different positions, buttons and double-clicks remain account-specific");
             Check(first.NextClick < second.NextClick && second.Repeat == 0, "intervals and unlimited repeat remain independent");
             for (int count = 0; count < 2; count++)
@@ -4594,7 +4607,7 @@ public static class Tests
 
             first.TakeTurns = true;
             form.BeginAccountClicks(first); front = one; events.Clear();
-            delivery.Wait = (milliseconds, cancellation) => milliseconds == 100 ? Task.Delay(10000, cancellation) : Task.FromResult(true);
+            delivery.Wait = (milliseconds, cancellation) => milliseconds == 130 ? Task.Delay(10000, cancellation) : Task.FromResult(true);
             Task pending = form.Tick();
             Check(!pending.IsCompleted && events.Contains("button:101:2"), "a real-length press is pending without blocking the UI thread");
             Native.PostMessage(form.Handle, 0x312, new IntPtr(1), IntPtr.Zero);
@@ -4602,7 +4615,7 @@ public static class Tests
             Check(!first.Clicking && first.Count == 0 && events.Contains("button:101:4"), "F8 cancels and releases an in-flight mouse press without counting it");
 
             var held = new TaskCompletionSource<bool>();
-            delivery.Wait = (milliseconds, cancellation) => milliseconds == 100 ? held.Task : Task.FromResult(true);
+            delivery.Wait = (milliseconds, cancellation) => milliseconds == 130 ? held.Task : Task.FromResult(true);
             form.BeginAccountClicks(first); events.Clear();
             pending = form.Tick();
             first.Clicking = false;
@@ -4657,7 +4670,12 @@ public static class Tests
                 layout.Show(); Application.DoEvents();
                 layout.RefreshLayout();
                 Until(() => first.Width <= 680 && second.Width <= 680, "small layout uses native compact game windows");
+                Check(layout.tiny.Checked && layout.minimizeOthers.Checked, "lightest layout is the default");
+                Until(() => first.Width <= 400 && second.Height <= 260, "tiny grid reduces native window size");
+                layout.tiny.Checked = false;
+                Until(() => first.Width > 400 || first.Height > 260, "normal grid restores compact dimensions");
                 Rectangle small = first.Bounds;
+                layout.minimizeOthers.Checked = false;
                 Check(layout.FormBorderStyle == FormBorderStyle.FixedToolWindow && layout.Height < 200, "layout uses only a small toolbar, not a full-screen cover");
                 layout.FocusWindow(first.Handle);
                 Until(() => first.Width > small.Width, "Focus enlarges the native client window");
@@ -4667,6 +4685,10 @@ public static class Tests
                 Check(first.Down == 1 && second.Down == 0, "the focused native window remains directly interactive");
                 layout.minimizeOthers.Checked = true;
                 Until(() => Native.IsIconic(second.Handle) && !Native.IsIconic(first.Handle), "only background games minimize");
+                var idle = WindowLayoutState.Capture(second.Handle);
+                Check(idle.IsMinimizedBackground(first.Handle) && !idle.IsMinimizedBackground(second.Handle) &&
+                    !idle.IsMinimizedBackground(IntPtr.Zero) && !idle.TrimMinimized(first.Handle),
+                    "trim excludes focus, no-focus and non-Roblox processes");
                 layout.FocusWindow(second.Handle);
                 Until(() => Native.IsIconic(first.Handle) && !Native.IsIconic(second.Handle), "switching restores the new focus");
                 layout.BackToSmall();
@@ -4682,7 +4704,7 @@ public static class Tests
                 Check(!first.IsDisposed && !second.IsDisposed, "closing focus/layout never closes game windows");
             }
         }
-        results.Add("PASS: compact native windows stay directly interactive; Focus enlarges only the selected window; Back restores compact positions; removed focus and toolbar closure restore windows; clickers pause before moves");
+        results.Add("PASS: tiny grid and compact windows, minimized trim exclusions, direct interaction; Focus enlarges only the selected window; Back restores compact positions; removed focus and toolbar closure restore windows; clickers pause before moves");
     }
 
     static void VerifyNonBlockingLayout(List<string> results)
@@ -4844,6 +4866,41 @@ public sealed class WindowLayoutState
         catch { return false; }
     }
 
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern Microsoft.Win32.SafeHandles.SafeProcessHandle OpenProcess(uint access, bool inherit, uint id);
+
+    [DllImport("psapi.dll", SetLastError = true)]
+    static extern bool EmptyWorkingSet(Microsoft.Win32.SafeHandles.SafeProcessHandle process);
+
+    internal bool IsMinimizedBackground(IntPtr focus)
+    {
+        return focus != IntPtr.Zero && Window != focus && !restored && IsCurrent() &&
+            Native.IsIconic(Window) && Native.GetForegroundWindow() != Window && !Native.IsHungAppWindow(Window);
+    }
+
+    internal bool TrimMinimized(IntPtr focus)
+    {
+        if (!IsMinimizedBackground(focus)) return false;
+        try
+        {
+            // Hold a handle across identity checks so an exiting PID cannot be reused.
+            using (var handle = OpenProcess(0x1000 | 0x100, false, processId)) // QUERY_LIMITED_INFORMATION | SET_QUOTA
+            {
+                if (handle.IsInvalid) return false;
+                using (var game = Process.GetProcessById((int)processId))
+                using (var self = Process.GetCurrentProcess())
+                {
+                    if (game.SessionId != self.SessionId ||
+                        !game.ProcessName.Equals("RobloxPlayerBeta", StringComparison.OrdinalIgnoreCase) ||
+                        game.StartTime.ToUniversalTime().Ticks != started || !Trust.Roblox(game.MainModule.FileName))
+                        return false;
+                    return IsMinimizedBackground(focus) && EmptyWorkingSet(handle);
+                }
+            }
+        }
+        catch { return false; } // Protected or closed clients are left alone.
+    }
+
     public bool MoveTo(Rectangle bounds, bool allowLarger = false)
     {
         if (!IsCurrent()) return false;
@@ -4898,7 +4955,10 @@ public class InteractiveLayoutForm : Form
     Rectangle previousArea;
     bool keep;
     int restoreRetries;
-    internal CheckBox minimizeOthers = new CheckBox { Text = "Minimize others on Focus", Width = 196, Height = 31 };
+    internal CheckBox tiny = new CheckBox { Checked = true, Text = "Tiny grid", Width = 92, Height = 31 };
+    DateTime showTrimResultUntil;
+    bool trimming;
+    internal CheckBox minimizeOthers = new CheckBox { Checked = true, Text = "Minimize others on Focus", Width = 196, Height = 31 };
     IntPtr focused;
     ComboBox choice = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 170 };
     PreviewSource[] choices = new PreviewSource[0];
@@ -4963,6 +5023,14 @@ public class InteractiveLayoutForm : Form
         add("Stop clicks (F8)", 125, stopClicks);
         add("Open launcher", 125, openLauncher);
         buttons.Controls.Add(minimizeOthers);
+        buttons.Controls.Add(tiny);
+        tiny.CheckedChanged += delegate
+        {
+            pauseClicks();
+            previousArea = Rectangle.Empty;
+            RefreshLayout();
+        };
+        add("Trim idle RAM", 133, TrimIdleGames);
         minimizeOthers.CheckedChanged += delegate
         {
             if (focused != IntPtr.Zero) FocusWindow(focused);
@@ -4997,6 +5065,36 @@ public class InteractiveLayoutForm : Form
         };
     }
 
+    async void TrimIdleGames()
+    {
+        if (trimming) return;
+        var targets = saved.Values.Where(s => s.IsMinimizedBackground(focused)).ToArray();
+        if (targets.Length == 0)
+        {
+            information.Text = "Enable Minimize others on Focus, then focus one game and wait for the others to minimize.";
+            showTrimResultUntil = DateTime.UtcNow.AddSeconds(6);
+            return;
+        }
+        if (MessageBox.Show(this, "Ask Windows to trim resident RAM once for minimized Roblox games in this layout?\n\nRAM can refill and games may stutter when restored. This does not reduce committed memory.",
+            "Trim minimized Roblox games", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
+            MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+        trimming = true;
+        try
+        {
+            int count = 0;
+            foreach (var target in targets)
+            {
+                if (IsDisposed || Disposing || focused == IntPtr.Zero) return;
+                var active = focused;
+                if (await Task.Run(() => target.TrimMinimized(active))) count++;
+            }
+            if (IsDisposed || Disposing) return;
+            information.Text = "Windows accepted " + count + " of " + targets.Length + " trim requests. RAM can refill. Commit is unchanged.";
+            showTrimResultUntil = DateTime.UtcNow.AddSeconds(8);
+        }
+        finally { trimming = false; }
+    }
+
     internal void RefreshLayout()
     {
         if (IsDisposed)
@@ -5005,7 +5103,8 @@ public class InteractiveLayoutForm : Form
         var windows = sources.Select(s => s.Window).ToArray();
         Rectangle screen = Screen.FromControl(this).WorkingArea;
         Rectangle area = new Rectangle(screen.Left + 4, screen.Top + Height + 12, Math.Max(1, screen.Width - 8), Math.Max(1, screen.Height - Height - 16));
-        information.Text = focused == IntPtr.Zero ? windows.Length + " real game windows · Play directly · Select a game and Focus to enlarge it" : "Focused game · Play directly · Back to small returns to the compact layout";
+        if (DateTime.UtcNow >= showTrimResultUntil)
+            information.Text = focused == IntPtr.Zero ? windows.Length + " real game windows · Play directly · Select a game and Focus to enlarge it" : "Focused game · Play directly · Back to small returns to the compact layout";
         if (!choices.Select(s => s.Window).SequenceEqual(windows))
         {
             IntPtr selected = choice.SelectedIndex >= 0 && choice.SelectedIndex < choices.Length ? choices[choice.SelectedIndex].Window : IntPtr.Zero;
@@ -5054,7 +5153,7 @@ public class InteractiveLayoutForm : Form
             else
             {
                 var cell = grid[index];
-                int width = Math.Min(680, cell.Width), height = Math.Min(420, cell.Height);
+                int width = Math.Min(tiny.Checked ? 400 : 680, cell.Width), height = Math.Min(tiny.Checked ? 260 : 420, cell.Height);
                 state.MoveTo(new Rectangle(cell.Left + (cell.Width - width) / 2, cell.Top + (cell.Height - height) / 2, width, height));
             }
         }
