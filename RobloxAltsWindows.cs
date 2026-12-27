@@ -542,9 +542,17 @@ public static class Native
 
     public static bool PlaceWindowAsync(IntPtr window, Rectangle bounds)
     {
-        return SetWindowPos(window, IntPtr.Zero, bounds.X, bounds.Y, bounds.Width, bounds.Height, 0x4000 | 0x10 | 0x4);
+        // Avoid the standard WM_GETMINMAXINFO clamp on compact placement.
+        // Keep WM_WINDOWPOSCHANGED / WM_SIZE so the game can resize its renderer.
+        const uint asyncNoActivateNoZOrder = 0x4000 | 0x10 | 0x4;
+        const uint noSendChanging = 0x0400;
+        if (bounds.Width < 160 || bounds.Height < 120) return false;
+        return SetWindowPos(window, IntPtr.Zero, bounds.X, bounds.Y, bounds.Width, bounds.Height,
+            asyncNoActivateNoZOrder | noSendChanging);
     }
 
+    [DllImport("user32.dll")]
+    public static extern bool GetWindowRect(IntPtr window, out Rect rect);
     [DllImport("user32.dll")]
     public static extern bool IsIconic(IntPtr h);
     [DllImport("user32.dll")]
@@ -4658,6 +4666,8 @@ public static class Tests
             Rectangle desktop = Screen.PrimaryScreen.WorkingArea;
             first.Bounds = new Rectangle(desktop.Left + 40, desktop.Top + 150, Math.Min(900, desktop.Width - 80), Math.Min(650, desktop.Height - 200));
             second.Bounds = new Rectangle(desktop.Left + 60, desktop.Top + 170, Math.Min(880, desktop.Width - 100), Math.Min(620, desktop.Height - 220));
+            // Simulate Roblox enforcing a window minimum larger than a grid cell.
+            first.MinimumSize = second.MinimumSize = new Size(816, 638);
             first.Show(); second.Show(); Application.DoEvents();
             Rectangle firstOriginal = first.Bounds, secondOriginal = second.Bounds;
             var sources = new[] { new PreviewSource { Name = "Synthetic one", Window = first.Handle }, new PreviewSource { Name = "Synthetic two", Window = second.Handle } };
@@ -4672,6 +4682,21 @@ public static class Tests
                 Until(() => first.Width <= 680 && second.Width <= 680, "small layout uses native compact game windows");
                 Check(layout.tiny.Checked && layout.minimizeOthers.Checked, "lightest layout is the default");
                 Until(() => first.Width <= 400 && second.Height <= 260, "tiny grid reduces native window size");
+                using (var third = new ClickProbe { MinimumSize = new Size(816, 638), ShowInTaskbar = false, Opacity = 0 })
+                {
+                    third.Show();
+                    sources = sources.Concat(new[] { new PreviewSource { Name = "Synthetic three", Window = third.Handle } }).ToArray();
+                    layout.RefreshLayout();
+                    Func<bool> fits = () => new[] { first, second, third }.All(w => desktop.Contains(w.Bounds) && w.Width <= 400 && w.Height <= 260)
+                        && !first.Bounds.IntersectsWith(second.Bounds) && !first.Bounds.IntersectsWith(third.Bounds)
+                        && !second.Bounds.IntersectsWith(third.Bounds);
+                    Until(fits, "three minimum-size windows fit without overlap");
+                    third.Size = third.MinimumSize;
+                    Check(!fits(), "simulate a client restoring its own minimum size");
+                    Until(fits, "delayed size check repairs a client resize");
+                    sources = sources.Take(2).ToArray();
+                    layout.RefreshLayout();
+                }
                 layout.tiny.Checked = false;
                 Until(() => first.Width > 400 || first.Height > 260, "normal grid restores compact dimensions");
                 Rectangle small = first.Bounds;
@@ -4955,6 +4980,8 @@ public class InteractiveLayoutForm : Form
     Rectangle previousArea;
     bool keep;
     int restoreRetries;
+    int sizeChecks;
+    bool sizeMismatch;
     internal CheckBox tiny = new CheckBox { Checked = true, Text = "Tiny grid", Width = 92, Height = 31 };
     DateTime showTrimResultUntil;
     bool trimming;
@@ -5014,7 +5041,7 @@ public class InteractiveLayoutForm : Form
                 FocusWindow(choices[choice.SelectedIndex].Window);
         });
         add("Back to small", 115, BackToSmall);
-        add("Restore & close", 130, () => Close());
+        add("Restore && close", 130, () => Close());
         add("Keep layout", 110, () =>
         {
             keep = true;
@@ -5104,7 +5131,8 @@ public class InteractiveLayoutForm : Form
         Rectangle screen = Screen.FromControl(this).WorkingArea;
         Rectangle area = new Rectangle(screen.Left + 4, screen.Top + Height + 12, Math.Max(1, screen.Width - 8), Math.Max(1, screen.Height - Height - 16));
         if (DateTime.UtcNow >= showTrimResultUntil)
-            information.Text = focused == IntPtr.Zero ? windows.Length + " real game windows · Play directly · Select a game and Focus to enlarge it" : "Focused game · Play directly · Back to small returns to the compact layout";
+            information.Text = sizeMismatch ? "A game did not fit. Use Back to small to retry, or Show checked for fewer windows." :
+                focused == IntPtr.Zero ? windows.Length + " real game windows · Play directly · Select a game and Focus to enlarge it" : "Focused game · Play directly · Back to small returns to the compact layout";
         if (!choices.Select(s => s.Window).SequenceEqual(windows))
         {
             IntPtr selected = choice.SelectedIndex >= 0 && choice.SelectedIndex < choices.Length ? choices[choice.SelectedIndex].Window : IntPtr.Zero;
@@ -5121,8 +5149,15 @@ public class InteractiveLayoutForm : Form
         }
         if (focused != IntPtr.Zero && !windows.Contains(focused)) focused = IntPtr.Zero;
         bool changed = !current.SequenceEqual(windows) || previousArea != area;
-        if (!changed && restoreRetries == 0) return;
-        if (changed) restoreRetries = 10;
+        if (!changed && restoreRetries == 0 && sizeChecks == 0) return;
+        bool verifying = !changed && restoreRetries == 0;
+        if (changed)
+        {
+            restoreRetries = 10;
+            sizeChecks = 2;
+            sizeMismatch = false;
+        }
+        else if (verifying) sizeChecks--;
         else restoreRetries--;
         bool restoring = false;
         current = windows;
@@ -5137,6 +5172,19 @@ public class InteractiveLayoutForm : Form
                 if (state == null)
                     continue;
                 saved.Add(windows[index], state);
+            }
+
+            // A client can reset its own size after WM_SIZE. Check twice, then
+            // leave manual changes alone until the next layout command.
+            if (verifying)
+            {
+                if (windows[index] == focused || Native.IsIconic(state.Window)) continue;
+                Native.Rect actual;
+                if (!Native.GetWindowRect(state.Window, out actual)) continue;
+                var slot = grid[index];
+                if (actual.Right - actual.Left <= Math.Min(tiny.Checked ? 400 : 680, slot.Width) + 2 &&
+                    actual.Bottom - actual.Top <= Math.Min(tiny.Checked ? 260 : 420, slot.Height) + 2) continue;
+                if (sizeChecks == 0) { sizeMismatch = true; continue; }
             }
 
             // Windows may apply an asynchronous restore after the first resize.
@@ -5158,7 +5206,7 @@ public class InteractiveLayoutForm : Form
             }
         }
         if (!restoring) restoreRetries = 0;
-        refresh.Interval = restoreRetries > 0 ? 100 : 1000;
+        refresh.Interval = restoreRetries > 0 ? 100 : sizeChecks > 0 ? 350 : 1000;
     }
 
     internal IntPtr FocusedWindow { get { return focused; } }
