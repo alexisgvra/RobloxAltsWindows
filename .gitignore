@@ -12,6 +12,17 @@ obj/
 # Saved sessions, temporary browser profiles, and local configuration
 accounts.dat*
 login-*/
+browser-*/
+Cookies
+Cookies-*
+Login Data*
+Web Data*
+*.cookie
+*.cookies
+cookies.*
+passwords.*
+sessions.*
+*.WebView2/
 *.user
 *.suo
 .env
@@ -24,7 +35,13 @@ login-*/
 # Local test artifacts and machine-specific measurements
 self-test-results.txt
 browser-test-results.txt
+browser-play-test-results.txt
+memory-browser-test-results.txt
 preview.png
+preview-*.png
+account-test-results.txt
+account-browser-test-results.txt
+ticket-test-results.txt
 PERFORMANCE.md
 SHA256SUMS.txt
 

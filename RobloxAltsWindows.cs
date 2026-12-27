@@ -6,6 +6,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
 using System.Linq;
+using System.Management;
 using System.Net;
 using System.Net.Http;
 using System.Runtime.InteropServices;
@@ -63,6 +64,7 @@ public static class Twilight
         var label = control as Label;
         if (label != null)
         {
+            label.UseMnemonic = false;
             if (label.Text.StartsWith("01  /") || label.Text.StartsWith("02  /"))
                 label.ForeColor = Color.FromArgb(207, 170, 255);
             else
@@ -114,7 +116,7 @@ public static class Twilight
             button.Cursor = Cursors.Hand;
             bool primary = button.Text == "Add account" || button.Text == "Launch selected" || button.Text == "Start clicking" || button.Text == "Save signed-in account";
             button.BackColor = primary ? Color.FromArgb(109, 48, 195) : Color.FromArgb(43, 29, 63);
-            if (button.Text.StartsWith("STOP ALL"))
+            if (button.Text.StartsWith("STOP ALL") || button.Text.StartsWith("Reset Roblox"))
                 button.BackColor = Color.FromArgb(91, 30, 74);
             button.ForeColor = Text;
             button.UseVisualStyleBackColor = false;
@@ -136,7 +138,8 @@ public static class Twilight
             {
                 inner = new FlowLayoutPanel
                 {
-                    Dock = DockStyle.Fill,
+                    Location = new Point(16, 16),
+                    Width = 768,
                     FlowDirection = FlowDirection.TopDown,
                     WrapContents = false,
                     Margin = Padding.Empty
@@ -158,9 +161,71 @@ public static class Twilight
 
         content.SizeChanged += delegate
         {
-            foreach (Control c in content.Controls)
-                c.Width = Math.Max(760, content.ClientSize.Width - content.Padding.Horizontal - SystemInformation.VerticalScrollBarWidth - 4);
+            FitPage(content);
         };
+        FitPage(content);
+    }
+
+    public static void FitPage(FlowLayoutPanel page)
+    {
+        if (page.Tag is bool && (bool)page.Tag)
+            return;
+        page.Tag = true;
+        try
+        {
+            for (int pass = 0; pass < 2; pass++)
+            {
+                int width = Math.Min(1100, Math.Max(240, page.ClientSize.Width - page.Padding.Horizontal - (page.VerticalScroll.Visible ? SystemInformation.VerticalScrollBarWidth : 0) - 6));
+                foreach (TwilightCard card in page.Controls.OfType<TwilightCard>())
+                {
+                    card.Width = width;
+                    var inner = card.Controls.OfType<FlowLayoutPanel>().First();
+                    int available = Math.Max(200, width - 32);
+                    inner.Width = available;
+                    foreach (Control section in inner.Controls)
+                    {
+                        var row = section as FlowLayoutPanel;
+                        if (row != null)
+                        {
+                            row.Width = available - row.Margin.Horizontal;
+                            row.WrapContents = true;
+                            row.SuspendLayout();
+                            foreach (Control field in row.Controls)
+                            {
+                                if (!(field.Tag is int))
+                                    field.Tag = field.Width;
+                                int originalWidth = (int)field.Tag;
+                                field.Width = Math.Min(originalWidth, Math.Max(80, row.Width - field.Margin.Horizontal));
+                                if (field is TextBox)
+                                    field.Width = row.Width >= 430 ? row.Width - 198 : row.Width - 6;
+                                if (field is CheckBox)
+                                    field.Height = Math.Max(25, TextRenderer.MeasureText(field.Text, field.Font, new Size(Math.Max(40, field.Width - 25), 0), TextFormatFlags.WordBreak).Height + 5);
+                            }
+
+                            row.ResumeLayout(true);
+                            row.PerformLayout();
+                            row.Height = Math.Max(36, row.Controls.Cast<Control>().Select(c => c.Bottom + c.Margin.Bottom + 2).DefaultIfEmpty(36).Max());
+                        }
+                        else
+                        {
+                            section.Width = available - section.Margin.Horizontal;
+                            if (section is Label)
+                                section.Height = Math.Max(28, TextRenderer.MeasureText(section.Text, section.Font, new Size(Math.Max(80, section.Width), 0), TextFormatFlags.WordBreak).Height + 8);
+                        }
+                    }
+
+                    inner.PerformLayout();
+                    inner.Height = inner.Controls.Cast<Control>().Select(c => c.Bottom + c.Margin.Bottom).DefaultIfEmpty(0).Max();
+                    card.Height = inner.Height + 32;
+                }
+
+                page.PerformLayout();
+            }
+        }
+        finally
+        {
+            page.Tag = false;
+        }
     }
 }
 
@@ -170,7 +235,7 @@ public class TwilightButton : Button
     public TwilightButton()
     {
         FlatStyle = FlatStyle.Flat;
-        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
     }
 
     protected override void OnMouseEnter(EventArgs e)
@@ -209,6 +274,7 @@ public class TwilightCard : Panel
     public TwilightCard()
     {
         DoubleBuffered = true;
+        ResizeRedraw = true;
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -226,6 +292,7 @@ public class TwilightBanner : Panel
     public TwilightBanner()
     {
         DoubleBuffered = true;
+        ResizeRedraw = true;
     }
 
     protected override void OnPaintBackground(PaintEventArgs e)
@@ -244,16 +311,28 @@ public class TwilightBanner : Panel
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
-        using (var title = new Font("Segoe UI Semibold", 21))
-        using (var subtitle = new Font("Segoe UI", 9))
+        using (var title = new Font("Segoe UI Semibold", Width < 800 ? 16 : 19))
+        using (var subtitle = new Font("Segoe UI", 8))
         using (var foreground = new SolidBrush(Twilight.Text))
         using (var muted = new SolidBrush(Color.FromArgb(199, 170, 229)))
         {
-            e.Graphics.DrawString("RobloxAltsWindows", title, foreground, 25, 14);
-            e.Graphics.DrawString("TWILIGHT  /  ACCOUNTS & AUTOMATION", subtitle, muted, 28, 56);
+            e.Graphics.DrawString("RobloxAltsWindows", title, foreground, 20, 8);
+            e.Graphics.DrawString("TWILIGHT  /  ACCOUNTS & AUTOMATION", subtitle, muted, 23, 43);
             string hint = "F8   STOP ALL CLICKS";
             SizeF size = e.Graphics.MeasureString(hint, subtitle);
-            e.Graphics.DrawString(hint, subtitle, foreground, Width - size.Width - 28, 37);
+            if (Width >= 560)
+                e.Graphics.DrawString(hint, subtitle, foreground, Width - size.Width - 20, 28);
+        }
+    }
+}
+
+public class QuietTestForm : Form
+{
+    protected override bool ShowWithoutActivation
+    {
+        get
+        {
+            return true;
         }
     }
 }
@@ -266,6 +345,9 @@ public class Account
     public decimal Interval = 1000;
     public int X = 100, Y = 100, Repeat = 0, Button = 0;
     public bool Double = false, Current = false, Foreground = false, Rejoin = false;
+    public bool IncludeInOverview = true, OverlayEnabled = true;
+    public int LinkedProcessId;
+    public long LinkedProcessStartedUtcTicks;
     [ScriptIgnore]
     public Process Process;
     [ScriptIgnore]
@@ -274,6 +356,8 @@ public class Account
     public int Count, Failures;
     [ScriptIgnore]
     public DateTime NextClick, NextLaunch, Started;
+    [ScriptIgnore]
+    public string LaunchStatus = "Saved";
     public override string ToString()
     {
         return Name;
@@ -317,6 +401,50 @@ public static class Native
     [DllImport("user32.dll")]
     public static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32.dll")]
+    public static extern bool ShowWindow(IntPtr window, int command);
+    [DllImport("user32.dll")]
+    public static extern bool ShowWindowAsync(IntPtr window, int command);
+    [DllImport("user32.dll")]
+    public static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+    delegate bool WindowCallback(IntPtr window, IntPtr parameter);
+    [DllImport("user32.dll")]
+    static extern bool EnumWindows(WindowCallback callback, IntPtr parameter);
+    [DllImport("user32.dll")]
+    static extern bool IsWindowVisible(IntPtr window);
+    public static bool HasVisibleWindow(int id)
+    {
+        bool found = false;
+        EnumWindows((window, parameter) =>
+        {
+            uint owner;
+            GetWindowThreadProcessId(window, out owner);
+            if (owner == (uint)id && IsWindowVisible(window))
+            {
+                found = true;
+                return false;
+            }
+
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    class MemoryStatus
+    {
+        public uint Length = (uint)Marshal.SizeOf(typeof(MemoryStatus)), Load;
+        public ulong TotalPhysical, AvailablePhysical, TotalPage, AvailablePage, TotalVirtual, AvailableVirtual, AvailableExtended;
+    }
+
+    [DllImport("kernel32.dll")]
+    static extern bool GlobalMemoryStatusEx([In, Out] MemoryStatus status);
+    public static long AvailableMemoryMB()
+    {
+        var status = new MemoryStatus();
+        return GlobalMemoryStatusEx(status) ? (long)(status.AvailablePhysical / 1048576) : long.MaxValue;
+    }
+
+    [DllImport("user32.dll")]
     public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")]
     public static extern IntPtr WindowFromPoint(Point point);
@@ -332,8 +460,31 @@ public static class Native
     public static extern bool GetClientRect(IntPtr h, out Rect r);
     [DllImport("user32.dll")]
     public static extern bool ScreenToClient(IntPtr h, ref Point p);
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
     [DllImport("user32.dll")]
-    public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int z, bool redraw);
+    public static extern bool GetWindowPlacement(IntPtr window, ref WindowPlacement placement);
+    [DllImport("user32.dll")]
+    public static extern bool SetWindowPlacement(IntPtr window, ref WindowPlacement placement);
+    [DllImport("user32.dll")]
+    public static extern bool IsWindow(IntPtr window);
+    [DllImport("user32.dll")]
+    public static extern bool PostThreadMessage(uint threadId, uint message, IntPtr w, IntPtr l);
+    [DllImport("kernel32.dll")]
+    public static extern uint GetCurrentThreadId();
+    [StructLayout(LayoutKind.Sequential)]
+    public struct WindowPlacement
+    {
+        public uint Length, Flags, ShowCommand;
+        public Point MinPosition, MaxPosition;
+        public Rect NormalPosition;
+    }
+
+    public static bool PlaceWindowAsync(IntPtr window, Rectangle bounds)
+    {
+        return SetWindowPos(window, IntPtr.Zero, bounds.X, bounds.Y, bounds.Width, bounds.Height, 0x4000 | 0x10 | 0x4);
+    }
+
     [DllImport("user32.dll")]
     public static extern bool IsIconic(IntPtr h);
     [DllImport("user32.dll")]
@@ -365,8 +516,6 @@ public static class Native
     {
         Rect r;
         if (h == IntPtr.Zero || IsIconic(h) || !GetClientRect(h, out r) || x < 0 || y < 0 || x >= r.Right || y >= r.Bottom)
-            return false;
-        if (GetForegroundWindow() != h && !SetForegroundWindow(h))
             return false;
         if (GetForegroundWindow() != h)
             return false;
@@ -407,6 +556,136 @@ public static class Native
         if (twice)
             ok = PostMessage(h, button == 1 ? 0x206u : 0x203u, new IntPtr(flag), pos) && PostMessage(h, up, IntPtr.Zero, pos) && ok;
         return ok;
+    }
+}
+
+public sealed class RobloxClientInfo
+{
+    public int Id;
+    public long Started;
+    public string Path;
+    public bool Visible, IdleTray;
+}
+
+public static class RobloxSession
+{
+    public const string LockName = "ROBLOX_singletonEvent";
+    public static bool TryReserve(string name, out Mutex lease, out string error)
+    {
+        lease = null;
+        error = null;
+        try
+        {
+            bool created;
+            var candidate = new Mutex(false, name, out created);
+            if (!created)
+            {
+                candidate.Dispose();
+                error = "Another launcher already owns the multi-window lock.";
+                return false;
+            }
+
+            lease = candidate;
+            return true;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            error = "Windows denied access to the Roblox launch lock.";
+        }
+        catch
+        {
+            error = "Roblox's launch lock is still in use.";
+        }
+
+        return false;
+    }
+
+    internal static bool IdleEligible(bool sameSession, bool verified, bool visible, bool trayArgument, bool playArgument, double ageSeconds, long memoryMB)
+    {
+        return sameSession && verified && !visible && trayArgument && !playArgument && ageSeconds >= 5 && memoryMB > 0 && memoryMB <= 320;
+    }
+
+    public static List<RobloxClientInfo> Inspect()
+    {
+        var result = new List<RobloxClientInfo>();
+        int session;
+        using (var current = Process.GetCurrentProcess())
+            session = current.SessionId;
+        string ownerSid;
+        using (var identity = System.Security.Principal.WindowsIdentity.GetCurrent())
+            ownerSid = identity.User.Value;
+        foreach (var process in Process.GetProcessesByName("RobloxPlayerBeta"))
+        {
+            using (process)
+            {
+                try
+                {
+                    if (process.SessionId != session || process.HasExited)
+                        continue;
+                    using (var record = new ManagementObject("Win32_Process.Handle='" + process.Id + "'"))
+                    {
+                        record.Options.Timeout = TimeSpan.FromSeconds(2);
+                        record.Get();
+                        using (var owner = record.InvokeMethod("GetOwnerSid", null, null))
+                        {
+                            if (owner == null || Convert.ToUInt32(owner["ReturnValue"]) != 0 || Convert.ToString(owner["Sid"]) != ownerSid)
+                                continue;
+                        }
+
+                        string path = Convert.ToString(record["ExecutablePath"]), arguments = Convert.ToString(record["CommandLine"]);
+                        bool verified = !string.IsNullOrEmpty(path) && Trust.Roblox(path);
+                        if (!verified)
+                            continue;
+                        bool visible = Native.HasVisibleWindow(process.Id);
+                        bool tray = arguments.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries).Any(a => a.Trim('"').Equals("--launch-to-tray", StringComparison.OrdinalIgnoreCase));
+                        bool play = arguments.IndexOf("launchmode:play", StringComparison.OrdinalIgnoreCase) >= 0 || arguments.IndexOf("gameinfo:", StringComparison.OrdinalIgnoreCase) >= 0;
+                        long started = process.StartTime.ToUniversalTime().Ticks;
+                        result.Add(new RobloxClientInfo { Id = process.Id, Started = started, Path = path, Visible = visible, IdleTray = IdleEligible(true, verified, visible, tray, play, (DateTime.UtcNow - process.StartTime.ToUniversalTime()).TotalSeconds, process.WorkingSet64 / 1048576) });
+                    }
+                }
+                catch
+                {
+                }
+            }
+        }
+
+        return result;
+    }
+
+    public static bool SameProcess(RobloxClientInfo client, Process process)
+    {
+        try
+        {
+            return process.Id == client.Id && !process.HasExited && process.ProcessName.Equals("RobloxPlayerBeta", StringComparison.OrdinalIgnoreCase) && process.StartTime.ToUniversalTime().Ticks == client.Started;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static int CloseIdle(IEnumerable<RobloxClientInfo> candidates)
+    {
+        int closed = 0;
+        foreach (var client in candidates.Where(c => c.IdleTray && !c.Visible))
+        {
+            try
+            {
+                using (var process = Process.GetProcessById(client.Id))
+                {
+                    process.Refresh();
+                    if (!SameProcess(client, process) || Native.HasVisibleWindow(client.Id) || process.WorkingSet64 > 320L * 1048576)
+                        continue;
+                    process.Kill();
+                    closed++;
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        return closed;
     }
 }
 
@@ -463,6 +742,11 @@ public static class Api
 
     public static async Task<string> Ticket(Account a)
     {
+        return await Ticket(a, CancellationToken.None);
+    }
+
+    public static async Task<string> Ticket(Account a, CancellationToken cancellation)
+    {
         using (var c = Client(a.Cookie))
         {
             c.DefaultRequestHeaders.Referrer = new Uri("https://www.roblox.com/");
@@ -470,7 +754,7 @@ public static class Api
             for (int attempt = 0; attempt < 2; attempt++)
             {
                 using (var body = new StringContent("{}", Encoding.UTF8, "application/json"))
-                using (var r = await c.PostAsync("https://auth.roblox.com/v1/authentication-ticket/", body))
+                using (var r = await c.PostAsync("https://auth.roblox.com/v1/authentication-ticket/", body, cancellation))
                 {
                     IEnumerable<string> values;
                     if (r.StatusCode == HttpStatusCode.Forbidden && attempt == 0 && r.Headers.TryGetValues("x-csrf-token", out values))
@@ -493,6 +777,21 @@ public static class Api
     public static string LaunchUri(string ticket, long place)
     {
         return "roblox-player:1+launchmode:play+gameinfo:" + Uri.EscapeDataString(ticket) + "+launchtime:" + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + "+placelauncherurl:" + Uri.EscapeDataString("https://www.roblox.com/Game/PlaceLauncher.ashx?request=RequestGame&placeId=" + place + "&isPlayTogetherGame=false") + "+robloxLocale:en_us+gameLocale:en_us+channel:+LaunchExp:InApp";
+    }
+
+    public static long PlaceFromPlayerLink(string text)
+    {
+        if (text == null || !text.StartsWith("roblox-player:", StringComparison.OrdinalIgnoreCase))
+            return 0;
+        string part = text.Split('+').FirstOrDefault(p => p.StartsWith("placelauncherurl:", StringComparison.OrdinalIgnoreCase));
+        if (part == null)
+            return 0;
+        Uri url;
+        if (!Uri.TryCreate(Uri.UnescapeDataString(part.Substring("placelauncherurl:".Length)), UriKind.Absolute, out url) || url.Scheme != "https" || !url.IsDefaultPort || url.UserInfo.Length != 0 || url.Host != "www.roblox.com" || !url.AbsolutePath.Equals("/Game/PlaceLauncher.ashx", StringComparison.OrdinalIgnoreCase))
+            return 0;
+        Match match = Regex.Match(url.Query, @"(?:^|[?&])placeId=(\d+)(?:&|$)");
+        long place;
+        return match.Success && long.TryParse(match.Groups[1].Value, out place) && place > 0 ? place : 0;
     }
 
     public static string Player()
@@ -643,14 +942,666 @@ public class Login : Form
     }
 }
 
+public static class BrowserPlayBridge
+{
+    public const string Script = @"(function () {
+        if (window !== window.top || location.protocol !== 'https:' || !/^(www\.)?roblox\.com$/i.test(location.hostname)) return;
+        document.addEventListener('click', function (event) {
+            if (!event.isTrusted) return;
+            var match = location.pathname.match(/^\/games\/(\d+)(?:\/|$)/);
+            if (!match || !(event.target instanceof Element)) return;
+            var button = event.target.closest('button, a');
+            if (!button) return;
+            if (!button.matches('.game-play-button, .btn-common-play-game-lg, .btn-common-play-game, button[data-testid=""play-button""], button[aria-label=""Play""], button[aria-label=""Play Game""]') && !button.closest('#game-details-play-button-container')) return;
+            event.preventDefault(); event.stopPropagation(); event.stopImmediatePropagation();
+            window.chrome.webview.postMessage('play:' + match[1]);
+        }, true);
+    })();";
+    public static bool TryRead(string source, string message, out long place)
+    {
+        place = 0;
+        long requested;
+        if (message == null || !message.StartsWith("play:", StringComparison.Ordinal) || !long.TryParse(message.Substring(5), out requested) || requested <= 0)
+            return false;
+        try
+        {
+            if (Api.Place(source) != requested)
+                return false;
+        }
+        catch
+        {
+            return false;
+        }
+
+        place = requested;
+        return true;
+    }
+
+    public static async Task Install(CoreWebView2 browser, Action<long> launch)
+    {
+        browser.WebMessageReceived += delegate (object sender, CoreWebView2WebMessageReceivedEventArgs e)
+        {
+            try
+            {
+                long place;
+                if (TryRead(e.Source, e.TryGetWebMessageAsString(), out place))
+                    launch(place);
+            }
+            catch
+            {
+            }
+        };
+        await browser.AddScriptToExecuteOnDocumentCreatedAsync(Script);
+    }
+}
+
+public class AccountBrowser : Form
+{
+    Account account;
+    Func<Account, long, CancellationToken, Task> launch;
+    readonly CancellationTokenSource lifetime = new CancellationTokenSource();
+    CoreWebView2Environment browserEnvironment;
+    readonly TaskCompletionSource<bool> browserExited = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+    bool browserClosed;
+    internal bool DiagnosticMode;
+    internal Func<CoreWebView2, Task> InitializeOverride;
+    internal Task Initialization = Task.FromResult(true);
+    internal bool InitializationStarted;
+    internal Task ProfileCleanup = Task.FromResult(true);
+    protected override bool ShowWithoutActivation { get { return DiagnosticMode; } }
+    WebView2 web = new WebView2
+    {
+        Dock = DockStyle.Fill
+    };
+    Label message = new Label
+    {
+        Dock = DockStyle.Bottom,
+        Height = 48,
+        Padding = new Padding(10),
+        Text = "Choose a game, then use the purple Play button below. Roblox is already installed."
+    };
+    Button play = new TwilightButton
+    {
+        Text = "Play this game as this account",
+        Dock = DockStyle.Bottom,
+        Height = 42
+    };
+    string profile;
+    bool busy;
+    public AccountBrowser(Account saved, Func<Account, long, CancellationToken, Task> onLaunch)
+    {
+        account = saved;
+        launch = onLaunch;
+        Text = account.Name + " — choose a Roblox game";
+        Size = new Size(960, 720);
+        MinimumSize = new Size(600, 460);
+        var layout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 3,
+            Margin = Padding.Empty,
+            Padding = Padding.Empty
+        };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 66));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
+        message.Dock = DockStyle.Fill;
+        web.Dock = DockStyle.Fill;
+        play.Dock = DockStyle.Fill;
+        layout.Controls.Add(message, 0, 0);
+        layout.Controls.Add(web, 0, 1);
+        layout.Controls.Add(play, 0, 2);
+        Controls.Add(layout);
+        Twilight.Apply(this);
+        play.Enabled = false;
+        Shown += delegate { InitializationStarted = true; Initialization = InitializeBrowser(); };
+        play.Click += delegate
+        {
+            try
+            {
+                LaunchGame(Api.Place(web.Source == null ? "" : web.Source.AbsoluteUri));
+            }
+            catch
+            {
+                message.Text = "Open a game's details page on Roblox first, then click Play this game.";
+            }
+        };
+        Activated += delegate { SetMemoryTarget(false); };
+        Deactivate += delegate { SetMemoryTarget(true); };
+        Resize += delegate { SetMemoryTarget(WindowState == FormWindowState.Minimized || !ContainsFocus); };
+    }
+
+    async Task InitializeBrowser()
+    {
+        if (browserClosed) return;
+        Twilight.DarkTitleBar(this);
+        try
+        {
+            profile = Path.Combine(Store.Root, "browser-" + Guid.NewGuid().ToString("N"));
+            var environment = await CoreWebView2Environment.CreateAsync(null, profile);
+            browserEnvironment = environment;
+            environment.BrowserProcessExited += BrowserProcessExited;
+            if (browserClosed) return;
+            await web.EnsureCoreWebView2Async(environment);
+            if (browserClosed) return;
+            Login.Configure(web.CoreWebView2);
+            await BrowserPlayBridge.Install(web.CoreWebView2, LaunchGame);
+            if (browserClosed) return;
+            web.CoreWebView2.DownloadStarting += delegate (object sender, CoreWebView2DownloadStartingEventArgs e)
+            {
+                e.Cancel = true;
+                if (!busy)
+                    message.Text = "Roblox is installed. Close the website's download popup and use the purple Play button below.";
+            };
+            if (InitializeOverride == null)
+                SetSession(web.CoreWebView2, account);
+            web.NavigationStarting += delegate (object sender, CoreWebView2NavigationStartingEventArgs e)
+            {
+                long place = Api.PlaceFromPlayerLink(e.Uri);
+                if (place > 0)
+                {
+                    e.Cancel = true;
+                    LaunchGame(place);
+                }
+            };
+            web.CoreWebView2.LaunchingExternalUriScheme += delegate (object sender, CoreWebView2LaunchingExternalUriSchemeEventArgs e)
+            {
+                e.Cancel = true;
+                long place = Api.PlaceFromPlayerLink(e.Uri);
+                if (place > 0)
+                    LaunchGame(place);
+            };
+            if (InitializeOverride != null)
+                await InitializeOverride(web.CoreWebView2);
+            else
+                web.Source = new Uri(account.Place > 0 ? "https://www.roblox.com/games/" + account.Place + "/" : "https://www.roblox.com/home");
+            if (browserClosed) return;
+            play.Enabled = true;
+            SetMemoryTarget(!ContainsFocus);
+        }
+        catch
+        {
+            if (!browserClosed)
+                message.Text = "Could not open this account's browser. Check WebView2 and sign in to this account again.";
+        }
+    }
+
+    internal void SetMemoryTarget(bool inactive)
+    {
+        try
+        {
+            if (!browserClosed && web.CoreWebView2 != null)
+                web.CoreWebView2.MemoryUsageTargetLevel = inactive ? CoreWebView2MemoryUsageTargetLevel.Low : CoreWebView2MemoryUsageTargetLevel.Normal;
+        }
+        catch { /* Older runtimes can continue without this optional hint. */ }
+    }
+
+    async void LaunchGame(long place)
+    {
+        if (busy || browserClosed || IsDisposed)
+            return;
+        busy = true;
+        play.Enabled = false;
+        message.BackColor = Twilight.Surface;
+        message.Text = "Checking this account and requesting its game launch...";
+        try
+        {
+            var cookies = await web.CoreWebView2.CookieManager.GetCookiesAsync("https://www.roblox.com/");
+            var cookie = cookies.FirstOrDefault(c => c.Name == ".ROBLOSECURITY");
+            if (cookie == null)
+                throw new InvalidOperationException("Sign in to the expected account on Roblox first.");
+            var identified = await Api.Identify(cookie.Value);
+            if (browserClosed || IsDisposed || Disposing)
+                return;
+            if (identified.Id != account.Id)
+                throw new InvalidOperationException("This browser is signed into another account. Sign in as " + account.Name + " before launching.");
+            account.Cookie = cookie.Value;
+            await launch(account, place, lifetime.Token);
+            if (!IsDisposed && account.Process != null)
+            {
+                message.Text = "Starting Roblox. This game-selection browser will close when its game window is ready.";
+                for (int attempt = 0; attempt < 40 && !IsDisposed; attempt++)
+                {
+                    if (Native.Window(account) != IntPtr.Zero)
+                    {
+                        Close();
+                        return;
+                    }
+
+                    await Task.Delay(250);
+                }
+
+                if (!IsDisposed)
+                    message.Text = "Launch requested; the game window is not ready yet. Check the launcher status.";
+            }
+            else if (!IsDisposed)
+                message.Text = "The game did not start. Check the launcher's status message.";
+        }
+        catch (InvalidOperationException ex)
+        {
+            if (!IsDisposed)
+            {
+                message.BackColor = Color.FromArgb(69, 29, 52);
+                message.Text = ex.Message;
+            }
+        }
+        catch
+        {
+            if (!browserClosed)
+                message.Text = "Could not launch. Check your connection and account sign-in, then try again.";
+        }
+        finally
+        {
+            busy = false;
+            if (!play.IsDisposed)
+                play.Enabled = true;
+        }
+    }
+
+    public static void SetSession(CoreWebView2 browser, Account saved)
+    {
+        var cookie = browser.CookieManager.CreateCookie(".ROBLOSECURITY", saved.Cookie, ".roblox.com", "/");
+        cookie.IsSecure = true;
+        cookie.IsHttpOnly = true;
+        browser.CookieManager.AddOrUpdateCookie(cookie);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing && !browserClosed)
+        {
+            browserClosed = true;
+            lifetime.Cancel();
+            try
+            {
+                if (web.CoreWebView2 != null)
+                    web.CoreWebView2.CookieManager.DeleteAllCookies();
+            }
+            catch { }
+            base.Dispose(disposing);
+            ProfileCleanup = CleanupProfile();
+            return;
+        }
+        base.Dispose(disposing);
+    }
+
+    async Task CleanupProfile()
+    {
+        // Environment creation can finish after Close. Wait before removing our own profile.
+        await Initialization;
+        lifetime.Dispose();
+        if (browserEnvironment != null)
+        {
+            await Task.WhenAny(browserExited.Task, Task.Delay(5000));
+            browserEnvironment.BrowserProcessExited -= BrowserProcessExited;
+            browserEnvironment = null;
+        }
+        if (profile != null)
+        {
+            string path = profile;
+            await Task.Run(async delegate
+            {
+                for (int attempt = 0; attempt < 12; attempt++)
+                {
+                    try
+                    {
+                        if (Directory.Exists(path))
+                            Directory.Delete(path, true);
+                        break;
+                    }
+                    catch
+                    {
+                    }
+
+                    await Task.Delay(400);
+                }
+            });
+        }
+
+    }
+
+    void BrowserProcessExited(object sender, CoreWebView2BrowserProcessExitedEventArgs e)
+    {
+        browserExited.TrySetResult(true);
+    }
+}
+
+public class ClickerOverlay : Form
+{
+    Account account;
+    Action save, toggle;
+    FlowLayoutPanel settings = new FlowLayoutPanel
+    {
+        FlowDirection = FlowDirection.TopDown,
+        WrapContents = false,
+        Dock = DockStyle.Fill,
+        AutoScroll = true,
+        Padding = new Padding(8)
+    };
+    Label state = new Label
+    {
+        Text = "Stopped · F8 stops all clickers",
+        Width = 310,
+        Height = 24,
+        AutoEllipsis = true
+    };
+    Button start = new TwilightButton
+    {
+        Text = "Start clicks",
+        Width = 110,
+        Height = 30
+    };
+    Button expand = new TwilightButton
+    {
+        Text = "Settings",
+        Width = 100,
+        Height = 30
+    };
+    NumericUpDown hours, minutes, seconds, milliseconds, repeat, xpos, ypos;
+    ComboBox button = new ComboBox
+    {
+        DropDownStyle = ComboBoxStyle.DropDownList,
+        Width = 100
+    };
+    ComboBox kind = new ComboBox
+    {
+        DropDownStyle = ComboBoxStyle.DropDownList,
+        Width = 100
+    };
+    CheckBox foreground = new CheckBox
+    {
+        Text = "Active game only (moves mouse)",
+        Width = 310
+    };
+    CheckBox current = new CheckBox
+    {
+        Text = "Use current cursor position",
+        Width = 310
+    };
+    bool expanded, loading;
+    bool picking;
+    protected override bool ShowWithoutActivation
+    {
+        get
+        {
+            return true;
+        }
+    }
+
+    static NumericUpDown Number(decimal max, decimal value, int width)
+    {
+        return new NumericUpDown
+        {
+            Minimum = 0,
+            Maximum = max,
+            Value = Math.Min(max, Math.Max(0, value)),
+            Width = width
+        };
+    }
+
+    public ClickerOverlay(Account saved, Action onSave, Action onToggle)
+    {
+        account = saved;
+        save = onSave;
+        toggle = onToggle;
+        Text = account.Name + " · autoclicker";
+        FormBorderStyle = FormBorderStyle.FixedToolWindow;
+        MaximizeBox = false;
+        MinimizeBox = false;
+        ShowInTaskbar = false;
+        TopMost = true;
+        StartPosition = FormStartPosition.Manual;
+        Font = new Font("Segoe UI", 9);
+        ClientSize = new Size(320, 70);
+        var bar = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            Height = 70,
+            Padding = new Padding(8, 2, 8, 0),
+            WrapContents = true
+        };
+        bar.Controls.Add(state);
+        bar.Controls.Add(start);
+        bar.Controls.Add(expand);
+        Controls.Add(settings);
+        Controls.Add(bar);
+        ClientSizeChanged += delegate
+        {
+            state.Width = Math.Max(160, ClientSize.Width - 24);
+        };
+        long interval = (long)account.Interval;
+        hours = Number(23, interval / 3600000, 55);
+        minutes = Number(59, interval / 60000 % 60, 55);
+        seconds = Number(59, interval / 1000 % 60, 55);
+        milliseconds = Number(999, interval % 1000, 65);
+        repeat = Number(1000000, account.Repeat, 100);
+        xpos = Number(32000, account.X, 78);
+        ypos = Number(32000, account.Y, 78);
+        button.Items.AddRange(new object[] { "Left", "Right" });
+        kind.Items.AddRange(new object[] { "Single", "Double" });
+        button.SelectedIndex = account.Button;
+        kind.SelectedIndex = account.Double ? 1 : 0;
+        foreground.Checked = account.Foreground;
+        current.Checked = account.Current;
+        AddRow(new Label { Text = "Interval: h / m / s / ms", Width = 300 });
+        AddRow(hours, minutes, seconds, milliseconds);
+        AddRow(new Label { Text = "Mouse", Width = 64 }, button, kind);
+        AddRow(new Label { Text = "Repeats", Width = 64 }, repeat, new Label { Text = "0 = until stopped", Width = 115 });
+        AddRow(new Label { Text = "X / Y", Width = 40 }, xpos, ypos);
+        var pick = new TwilightButton
+        {
+            Text = "Pick position in 3 seconds",
+            Width = 275,
+            Height = 30
+        };
+        AddRow(pick);
+        AddRow(current);
+        AddRow(foreground);
+        AddRow(new Label { Text = "Editing pauses this account's clicks.\nF8 stops all clickers. Minimized games are skipped.", Width = 305, Height = 48 });
+        Twilight.Apply(this);
+        settings.Visible = false;
+        start.Click += delegate
+        {
+            toggle();
+            FollowWindow();
+        };
+        expand.Click += delegate
+        {
+            expanded = !expanded;
+            ApplyExpansion();
+            FollowWindow();
+        };
+        foreach (var number in new[]
+        {
+            hours,
+            minutes,
+            seconds,
+            milliseconds,
+            repeat,
+            xpos,
+            ypos
+        }
+
+        )
+            number.ValueChanged += delegate
+            {
+                SaveValues();
+            };
+        button.SelectedIndexChanged += delegate
+        {
+            SaveValues();
+        };
+        kind.SelectedIndexChanged += delegate
+        {
+            SaveValues();
+        };
+        current.CheckedChanged += delegate
+        {
+            SaveValues();
+        };
+        foreground.CheckedChanged += delegate
+        {
+            SaveValues();
+        };
+        pick.Click += async delegate
+        {
+            picking = true;
+            account.Clicking = false;
+            state.Text = "Move the cursor into this game...";
+            Hide();
+            await Task.Delay(3000);
+            if (!IsDisposed)
+            {
+                IntPtr window = Native.Window(account);
+                Point point = Cursor.Position;
+                Native.Rect bounds;
+                if (window != IntPtr.Zero && Native.ScreenToClient(window, ref point) && Native.GetClientRect(window, out bounds) && point.X >= 0 && point.Y >= 0 && point.X < bounds.Right && point.Y < bounds.Bottom)
+                {
+                    loading = true;
+                    xpos.Value = Math.Min(32000, point.X);
+                    ypos.Value = Math.Min(32000, point.Y);
+                    current.Checked = false;
+                    loading = false;
+                    SaveValues();
+                }
+            }
+
+            picking = false;
+            if (!IsDisposed)
+                FollowWindow();
+        };
+        FormClosing += delegate (object sender, FormClosingEventArgs e)
+        {
+            if (e.CloseReason == CloseReason.UserClosing)
+            {
+                account.OverlayEnabled = false;
+                save();
+            }
+        };
+        Shown += delegate
+        {
+            Twilight.DarkTitleBar(this);
+        };
+    }
+
+    void AddRow(params Control[] controls)
+    {
+        var row = new FlowLayoutPanel
+        {
+            Width = 312,
+            Height = controls.Select(c => c.Height).DefaultIfEmpty(24).Max() + 6,
+            WrapContents = false,
+            Margin = Padding.Empty
+        };
+        foreach (var control in controls)
+            row.Controls.Add(control);
+        settings.Controls.Add(row);
+    }
+
+    void SaveValues()
+    {
+        if (loading || IsDisposed)
+            return;
+        account.Clicking = false;
+        account.Interval = hours.Value * 3600000 + minutes.Value * 60000 + seconds.Value * 1000 + milliseconds.Value;
+        account.Button = button.SelectedIndex;
+        account.Double = kind.SelectedIndex == 1;
+        account.Repeat = (int)repeat.Value;
+        account.X = (int)xpos.Value;
+        account.Y = (int)ypos.Value;
+        account.Current = current.Checked;
+        account.Foreground = foreground.Checked;
+        save();
+    }
+
+    void ApplyExpansion()
+    {
+        settings.Visible = expanded;
+        ClientSize = new Size(336, expanded ? 420 : 70);
+        expand.Text = expanded ? "Collapse" : "Settings";
+    }
+
+    public void ExpandSettings()
+    {
+        expanded = true;
+        ApplyExpansion();
+        FollowWindow();
+    }
+
+    public void FollowWindow()
+    {
+        if (IsDisposed || picking)
+            return;
+        IntPtr window = Native.Window(account);
+        Native.Rect client;
+        if (window == IntPtr.Zero || Native.IsIconic(window) || !Native.GetClientRect(window, out client))
+        {
+            Hide();
+            return;
+        }
+
+        IntPtr front = Native.GetForegroundWindow();
+        if (front != window && (!IsHandleCreated || front != Handle))
+        {
+            Hide();
+            return;
+        }
+
+        if (client.Right < 280 || client.Bottom < 130)
+        {
+            Hide();
+            return;
+        }
+
+        if (expanded && (client.Right < 365 || client.Bottom < 460))
+        {
+            expanded = false;
+            ApplyExpansion();
+        }
+
+        int width = Math.Min(336, Math.Max(260, client.Right - 16));
+        if (ClientSize.Width != width)
+            ClientSize = new Size(width, ClientSize.Height);
+        Point point = new Point(Math.Max(8, client.Right - Width - 8), 8);
+        Native.ClientToScreen(window, ref point);
+        Location = point;
+        state.Text = account.Interval < 100 ? "Set an interval of at least 100 ms" : (account.Clicking ? "CLICKING" : "Stopped") + "  ·  " + account.Count + " sequences  ·  " + account.Interval + " ms";
+        start.Text = account.Clicking ? "Stop" : "Start clicks";
+        start.Enabled = account.Clicking || account.Interval >= 100;
+        start.BackColor = account.Clicking ? Color.FromArgb(91, 30, 74) : Color.FromArgb(109, 48, 195);
+        if (!Visible)
+            Show();
+    }
+}
+
 public class MainForm : Form
 {
     internal List<Account> accounts;
-    internal Func<Account, Task<string>> RequestTicket = Api.Ticket;
+    internal Func<Account, Task<string>> RequestTicket;
     internal Func<string> FindPlayer = Api.Player;
     internal Func<string, bool> VerifyPlayer = Trust.Roblox;
     internal Func<string, string, Process> StartPlayer = (path, uri) => Process.Start(new ProcessStartInfo(path, uri) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(path) });
     ListBox list = new ListBox();
+    Label accountSummary = new Label();
+    FlowLayoutPanel launchPage, clickPage;
+    Button launchTab, clickTab;
+    OverviewForm overview;
+    InteractiveLayoutForm interactiveLayout;
+    bool overviewCheckedOnly;
+    Dictionary<Account, Form> browsers = new Dictionary<Account, Form>();
+    internal Func<Account, Func<Account, long, CancellationToken, Task>, Form> CreateAccountBrowser = (account, launch) => new AccountBrowser(account, launch);
+    Dictionary<Account, ClickerOverlay> overlays = new Dictionary<Account, ClickerOverlay>();
+    System.Windows.Forms.Timer overlayTimer = new System.Windows.Forms.Timer
+    {
+        Interval = 1000
+    };
+    CheckBox overlayEnabled = new CheckBox();
+    CheckBox lowMemory = new CheckBox { Text = "Low-memory mode: open account browsers one at a time", Checked = true, Width = 700 };
+    bool openingBrowsers;
+    int browserGeneration;
+    TaskCompletionSource<bool> browserQueueCancelled;
     Label status = new Label();
     TextBox game = new TextBox();
     CheckBox rejoin = new CheckBox();
@@ -666,9 +1617,25 @@ public class MainForm : Form
     Label clickStatus = new Label();
     System.Windows.Forms.Timer tick = new System.Windows.Forms.Timer();
     Mutex multi;
+    SemaphoreSlim preparation = new SemaphoreSlim(1, 1);
+    CancellationTokenSource launchRequests = new CancellationTokenSource();
+    bool batchBusy, resetting;
+    internal Func<Task<bool>> PrepareLaunchOverride;
+    internal Func<long> AvailableMemory = Native.AvailableMemoryMB;
+    internal Func<Account, Task<bool>> BatchLaunchOverride;
+    internal int BatchDelayMilliseconds = 1000;
     bool busy, loading;
     bool closing;
     int launchGeneration;
+    internal bool DiagnosticMode;
+    protected override bool ShowWithoutActivation
+    {
+        get
+        {
+            return DiagnosticMode;
+        }
+    }
+
     DateTime lastUi;
     static NumericUpDown Num(decimal min, decimal max, decimal val)
     {
@@ -692,12 +1659,14 @@ public class MainForm : Form
     public MainForm()
     {
         Text = "RobloxAltsWindows — Roblox accounts & per-window clicker";
-        Size = new Size(1135, 970);
-        MinimumSize = new Size(1060, 800);
+        Size = new Size(900, 700);
+        MinimumSize = new Size(640, 480);
         StartPosition = FormStartPosition.CenterScreen;
         Font = new Font("Segoe UI", 10);
         BackColor = Color.FromArgb(245, 247, 250);
         accounts = Store.Load();
+        foreach (var account in accounts)
+            RestoreWindowLink(account);
         var left = new Panel
         {
             Dock = DockStyle.Left,
@@ -708,23 +1677,67 @@ public class MainForm : Form
         list.Dock = DockStyle.Fill;
         list.DisplayMember = "Name";
         left.Controls.Add(list);
-        var top = new FlowLayoutPanel
+        var top = new TableLayoutPanel
         {
-            Dock = DockStyle.Top,
-            Height = 90
+            Dock = DockStyle.Fill,
+            ColumnCount = 2,
+            RowCount = 4,
+            Margin = Padding.Empty,
+            Padding = Padding.Empty
         };
-        top.Controls.Add(new Label { Text = "YOUR ACCOUNTS", Font = new Font(Font, FontStyle.Bold), Width = 210, Height = 27 });
-        top.Controls.Add(AsyncBtn("Add account", async delegate
+        top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 58));
+        top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 42));
+        top.RowStyles.Add(new RowStyle(SizeType.Absolute, 28));
+        top.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
+        top.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
+        top.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
+        var accountsHeading = new Label { Text = "YOUR ACCOUNTS", Font = new Font(Font, FontStyle.Bold), Dock = DockStyle.Fill };
+        top.Controls.Add(accountsHeading, 0, 0);
+        top.SetColumnSpan(accountsHeading, 2);
+        var addButton = AsyncBtn("Add account", async delegate
         {
             await Add();
-        }, 105));
-        top.Controls.Add(Btn("Remove", delegate
+        }, 90);
+        var removeButton = Btn("Remove", delegate
         {
             Remove();
-        }, 85));
-        left.Controls.Add(top);
-        top.Height = 116;
-        top.Controls.Add(new Label { Text = "Saved privately on this PC", Width = 210, Height = 30, ForeColor = Color.DimGray, Font = new Font("Segoe UI", 9) });
+        }, 68);
+        addButton.Dock = removeButton.Dock = DockStyle.Fill;
+        top.Controls.Add(addButton, 0, 1);
+        top.Controls.Add(removeButton, 1, 1);
+        var openButton = AsyncBtn("Open checked accounts", async delegate
+        {
+            await OpenCheckedAccounts();
+        }, 166);
+        openButton.Dock = DockStyle.Fill;
+        top.Controls.Add(openButton, 0, 2);
+        top.SetColumnSpan(openButton, 2);
+        var privacy = new Label { Text = "Saved privately on this PC", Dock = DockStyle.Fill, Font = new Font("Segoe UI", 9), TextAlign = ContentAlignment.MiddleLeft };
+        top.Controls.Add(privacy, 0, 3);
+        top.SetColumnSpan(privacy, 2);
+        var resetButton = AsyncBtn("Reset Roblox session", async delegate
+        {
+            await ResetSession();
+        }, 170);
+        var sidebar = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 3,
+            Margin = Padding.Empty,
+            Padding = Padding.Empty
+        };
+        sidebar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        sidebar.RowStyles.Add(new RowStyle(SizeType.Absolute, 148));
+        sidebar.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        sidebar.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
+        left.Controls.Clear();
+        top.Dock = DockStyle.Fill;
+        resetButton.Dock = DockStyle.Fill;
+        sidebar.Controls.Add(top, 0, 0);
+        sidebar.Controls.Add(list, 0, 1);
+        sidebar.Controls.Add(resetButton, 0, 2);
+        left.Controls.Add(sidebar);
         var content = new FlowLayoutPanel
         {
             Dock = DockStyle.Fill,
@@ -752,15 +1765,36 @@ public class MainForm : Form
         {
             await StartAll();
         }, 120));
-        launch.Controls.Add(Btn("Tile windows", delegate
+        launch.Controls.Add(AsyncBtn("Launch checked", async delegate
         {
-            Tile();
+            await StartAll(true);
+        }, 145));
+        content.Controls.Add(launch);
+        var windowTools = new FlowLayoutPanel { Width = 720, Height = 44 };
+        windowTools.Controls.Add(Btn("Preview only", delegate
+        {
+            ShowPreview(false);
         }, 120));
-        launch.Controls.Add(Btn("Stop relaunching", delegate
+        windowTools.Controls.Add(AsyncBtn("Link open window", async delegate
+        {
+            await LinkOpenWindow();
+        }, 145));
+        windowTools.Controls.Add(Btn("Stop relaunching", delegate
         {
             StopRelaunching();
         }, 165));
-        content.Controls.Add(launch);
+        content.Controls.Add(windowTools);
+        Row(content, lowMemory);
+        lowMemory.CheckedChanged += delegate
+        {
+            CloseAccountBrowsers();
+            SetStatus("Browser mode changed. Open checked accounts again to use the new mode. Saved accounts and games were kept.");
+        };
+        Row(content, Btn("Close account browsers", delegate
+        {
+            CloseAccountBrowsers();
+            SetStatus("Account browsers closed to free memory. Saved accounts and Roblox games stay open.");
+        }, 205));
         rejoin.Text = "Relaunch this account if its Roblox process exits";
         rejoin.Width = 690;
         Row(content, rejoin);
@@ -776,9 +1810,12 @@ public class MainForm : Form
         current.Text = "Use current cursor position (only when inside this Roblox window)";
         current.Width = 690;
         Row(content, current);
-        foreground.Text = "Foreground clicks — moves your mouse and switches between game windows";
+        foreground.Text = "Active game only — moves the mouse, never switches to a background game";
         foreground.Width = 700;
         Row(content, foreground);
+        overlayEnabled.Text = "Show this account's clicker panel over its Roblox window";
+        overlayEnabled.Width = 700;
+        Row(content, overlayEnabled);
         Row(content, new Label { Text = "Fixed client position", Width = 140 }, new Label { Text = "X", Width = 20 }, xpos, new Label { Text = "Y", Width = 20 }, ypos, AsyncBtn("Pick in 3 seconds", async delegate
         {
             await Pick();
@@ -799,6 +1836,78 @@ public class MainForm : Form
         content.Controls.Add(clickStatus);
         content.Controls.Add(new Label { Text = "Background clicks may be ignored by Roblox or a game. Keep windows restored.\nGame rules may prohibit autoclicking or AFK automation. No reward or ban guarantee.", Width = 700, Height = 55, ForeColor = Color.DimGray });
         Twilight.GroupCards(content);
+        launchPage = content;
+        clickPage = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            AutoScroll = true,
+            Padding = new Padding(12)
+        };
+        Control clickCard = content.Controls[1];
+        content.Controls.Remove(clickCard);
+        clickPage.Controls.Add(clickCard);
+        clickPage.SizeChanged += delegate
+        {
+            Twilight.FitPage(clickPage);
+        };
+        content.Padding = new Padding(12);
+        var workspace = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 3,
+            Margin = Padding.Empty,
+            Padding = Padding.Empty
+        };
+        workspace.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        workspace.RowStyles.Add(new RowStyle(SizeType.Absolute, 54));
+        workspace.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        workspace.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        accountSummary.Dock = DockStyle.Fill;
+        accountSummary.Padding = new Padding(16, 8, 8, 4);
+        accountSummary.AutoEllipsis = true;
+        var tabs = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            WrapContents = true,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Padding = new Padding(12, 0, 0, 0),
+            Margin = Padding.Empty
+        };
+        launchTab = Btn("Launch", delegate
+        {
+            ShowPage(false);
+        }, 85);
+        clickTab = Btn("Clicker", delegate
+        {
+            if (Selected != null && Native.Window(Selected) != IntPtr.Zero)
+                ShowAccountOverlay(Selected);
+            else
+                ShowPage(true);
+        }, 90);
+        tabs.Controls.Add(launchTab);
+        tabs.Controls.Add(clickTab);
+        tabs.Controls.Add(Btn("Show checked", delegate
+        {
+            ShowAll(true);
+        }, 105));
+        tabs.Controls.Add(Btn("Show all", delegate
+        {
+            ShowAll(false);
+        }, 90));
+        var pages = new Panel
+        {
+            Dock = DockStyle.Fill,
+            Margin = Padding.Empty
+        };
+        pages.Controls.Add(content);
+        pages.Controls.Add(clickPage);
+        workspace.Controls.Add(accountSummary, 0, 0);
+        workspace.Controls.Add(tabs, 0, 1);
+        workspace.Controls.Add(pages, 0, 2);
         status.Dock = DockStyle.Bottom;
         status.Height = 62;
         status.Padding = new Padding(12);
@@ -812,9 +1921,9 @@ public class MainForm : Form
             Margin = Padding.Empty,
             Padding = Padding.Empty
         };
-        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 235));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 230));
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 94));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 76));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 58));
         left.Dock = DockStyle.Fill;
@@ -827,19 +1936,20 @@ public class MainForm : Form
         layout.Controls.Add(banner, 0, 0);
         layout.SetColumnSpan(banner, 2);
         layout.Controls.Add(left, 0, 1);
-        layout.Controls.Add(content, 1, 1);
+        layout.Controls.Add(workspace, 1, 1);
         layout.Controls.Add(status, 0, 2);
         layout.SetColumnSpan(status, 2);
         Controls.Add(layout);
         Twilight.Apply(this);
         content.BackColor = Twilight.Background;
+        clickPage.BackColor = Twilight.Background;
         layout.BackColor = Twilight.Background;
         status.BackColor = Color.FromArgb(26, 18, 40);
         status.ForeColor = Twilight.Lavender;
         status.TextAlign = ContentAlignment.MiddleLeft;
         list.BorderStyle = BorderStyle.None;
         list.DrawMode = DrawMode.OwnerDrawFixed;
-        list.ItemHeight = 48;
+        list.ItemHeight = 62;
         list.DrawItem += delegate (object sender, DrawItemEventArgs e)
         {
             if (e.Index < 0)
@@ -851,13 +1961,50 @@ public class MainForm : Form
                 using (var accent = new SolidBrush(Twilight.Violet))
                     e.Graphics.FillRectangle(accent, e.Bounds.Left, e.Bounds.Top + 8, 3, e.Bounds.Height - 16);
             var account = list.Items[e.Index] as Account;
+            var checkbox = new Rectangle(e.Bounds.Left + 9, e.Bounds.Top + 16, 15, 15);
+            using (var fill = new SolidBrush(account != null && account.IncludeInOverview ? Twilight.Violet : Twilight.Input))
+                e.Graphics.FillRectangle(fill, checkbox);
+            using (var pen = new Pen(Twilight.Lavender))
+                e.Graphics.DrawRectangle(pen, checkbox);
+            if (account != null && account.IncludeInOverview)
+                using (var pen = new Pen(Color.White, 2))
+                    e.Graphics.DrawLines(pen, new[] { new Point(checkbox.Left + 3, checkbox.Top + 8), new Point(checkbox.Left + 6, checkbox.Top + 11), new Point(checkbox.Left + 12, checkbox.Top + 4) });
             using (var font = new Font("Segoe UI Semibold", 10))
-                TextRenderer.DrawText(e.Graphics, account == null ? "" : account.Name, font, new Rectangle(e.Bounds.Left + 14, e.Bounds.Top, e.Bounds.Width - 20, e.Bounds.Height), Twilight.Text, TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                TextRenderer.DrawText(e.Graphics, account == null ? "" : account.Name, font, new Rectangle(e.Bounds.Left + 33, e.Bounds.Top + 7, e.Bounds.Width - 38, 25), Twilight.Text, TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            using (var font = new Font("Segoe UI", 8))
+                TextRenderer.DrawText(e.Graphics, account != null && Native.Window(account) != IntPtr.Zero ? "RUNNING · click to show" : account != null && account.LaunchStatus != "Saved" ? account.LaunchStatus : "SAVED · ready to launch", font, new Rectangle(e.Bounds.Left + 33, e.Bounds.Top + 33, e.Bounds.Width - 38, 20), Twilight.Lavender, TextFormatFlags.EndEllipsis);
         };
         list.SelectedIndexChanged += delegate
         {
             LoadSelected();
         };
+        list.MouseClick += delegate (object sender, MouseEventArgs e)
+        {
+            int index = list.IndexFromPoint(e.Location);
+            if (e.Button == MouseButtons.Left && index >= 0)
+            {
+                var account = list.Items[index] as Account;
+                if (e.X < 31)
+                {
+                    account.IncludeInOverview = !account.IncludeInOverview;
+                    SaveAccountSettings(account);
+                    list.Invalidate();
+                }
+                else
+                    FocusAccount(account);
+            }
+        };
+        list.KeyDown += delegate (object sender, KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Space && Selected != null)
+            {
+                Selected.IncludeInOverview = !Selected.IncludeInOverview;
+                SaveAccountSettings(Selected);
+                list.Invalidate();
+                e.SuppressKeyPress = true;
+            }
+        };
+        ShowPage(false);
         foreach (Control c in new Control[]
         {
             game,
@@ -872,7 +2019,8 @@ public class MainForm : Form
             button,
             kind,
             current,
-            foreground
+            foreground,
+            overlayEnabled
         }
 
         )
@@ -900,7 +2048,7 @@ public class MainForm : Form
         }
 
         RefreshList(null);
-        tick.Interval = 50;
+        tick.Interval = 1000;
         tick.Tick += async delegate
         {
             try
@@ -915,13 +2063,19 @@ public class MainForm : Form
             }
         };
         tick.Start();
+        overlayTimer.Tick += delegate
+        {
+            UpdateOverlays();
+        };
+        overlayTimer.Start();
         Shown += delegate
         {
             Twilight.DarkTitleBar(this);
             if (!Native.RegisterHotKey(Handle, 1, 0x4000, 0x77))
                 SetStatus("F8 is already in use by another app. Use STOP ALL here.");
             else
-                SetStatus("Ready. F8 stops all autoclickers. Add an account to begin.");
+                SetStatus(Selected == null ? "Ready. Add an account to begin. F8 stops all clicks." : "Your account is saved. Choose a game under Launch & rejoin, then click Launch selected.");
+            UpdateAccountSummary();
         };
         FormClosing += delegate (object sender, FormClosingEventArgs e)
         {
@@ -930,6 +2084,15 @@ public class MainForm : Form
             if (!e.Cancel)
             {
                 closing = true;
+                if (overview != null && !overview.IsDisposed)
+                    overview.Close();
+                if (interactiveLayout != null && !interactiveLayout.IsDisposed)
+                    interactiveLayout.Close();
+                overlayTimer.Stop();
+                CloseAccountBrowsers();
+                foreach (var overlay in overlays.Values.ToArray())
+                    overlay.Dispose();
+                overlays.Clear();
                 launchGeneration++;
                 foreach (var a in accounts)
                     a.WantRun = false;
@@ -1020,6 +2183,412 @@ public class MainForm : Form
             status.Text = s;
     }
 
+    internal string AccountSummaryText
+    {
+        get
+        {
+            return accountSummary.Text;
+        }
+    }
+
+    internal void ShowPage(bool clicks)
+    {
+        if (launchPage == null || clickPage == null)
+            return;
+        launchPage.Visible = !clicks;
+        clickPage.Visible = clicks;
+        var page = clicks ? clickPage : launchPage;
+        page.BringToFront();
+        page.AutoScrollPosition = Point.Empty;
+        Twilight.FitPage(page);
+        launchTab.BackColor = clicks ? Color.FromArgb(43, 29, 63) : Color.FromArgb(109, 48, 195);
+        clickTab.BackColor = clicks ? Color.FromArgb(109, 48, 195) : Color.FromArgb(43, 29, 63);
+        launchTab.Invalidate();
+        clickTab.Invalidate();
+    }
+
+    void UpdateAccountSummary()
+    {
+        var account = Selected;
+        bool running = account != null && Native.Window(account) != IntPtr.Zero;
+        string summary = account == null ? "No account selected\nAdd an account on the left to begin." : account.Name + (running ? "  ·  Game running\nClick its name to show the game window." : "  ·  Sign-in saved\nChoose a game, then click Launch selected.");
+        if (account != null && !running && account.LaunchStatus != "Saved")
+            summary = account.Name + " · " + account.LaunchStatus + "\nSee the launch results below; Reset session clears runtime blockers.";
+        if (accountSummary.Text != summary)
+            accountSummary.Text = summary;
+    }
+
+    void FocusAccount(Account account)
+    {
+        if (account == null)
+            return;
+        IntPtr window = Native.Window(account);
+        if (window == IntPtr.Zero)
+        {
+            SetStatus(account.Name + " is saved. Launch a game, or use Link open window if its game is already running.");
+            return;
+        }
+
+        if (Native.IsIconic(window))
+            Native.ShowWindowAsync(window, 9);
+        if (!Native.SetForegroundWindow(window))
+            SetStatus("Windows did not switch focus. Select the Roblox window from the taskbar.");
+    }
+
+    void ShowAll(bool checkedOnly = false)
+    {
+        overviewCheckedOnly = checkedOnly;
+        StopClicks();
+        if (overview != null && !overview.IsDisposed)
+            overview.Close();
+        if (interactiveLayout != null && !interactiveLayout.IsDisposed)
+        {
+            interactiveLayout.Close();
+        }
+
+        var sources = CollectPreviews();
+        if (sources.Length == 0)
+        {
+            SetStatus("No running windows match this selection. Launch or link a game first.");
+            return;
+        }
+
+        interactiveLayout = new InteractiveLayoutForm(CollectPreviews, StopClicks, () =>
+        {
+            Show();
+            WindowState = FormWindowState.Normal;
+            Activate();
+        });
+        interactiveLayout.Show();
+        SetStatus("Actual game windows arranged. Play directly in them. The floating toolbar can restore their previous positions.");
+        WindowState = FormWindowState.Minimized;
+    }
+
+    void ShowPreview(bool checkedOnly)
+    {
+        if (interactiveLayout != null && !interactiveLayout.IsDisposed)
+            interactiveLayout.Close();
+        overviewCheckedOnly = checkedOnly;
+        if (overview != null && !overview.IsDisposed)
+        {
+            overview.ScopeLabel = checkedOnly ? "Checked windows" : "All windows";
+            overview.RefreshSources();
+            overview.Activate();
+            return;
+        }
+
+        StopClicks();
+        overview = new OverviewForm(CollectPreviews);
+        overview.ScopeLabel = checkedOnly ? "Checked windows" : "All windows";
+        overview.Show();
+        overview.Activate();
+    }
+
+    PreviewSource[] CollectPreviews()
+    {
+        var result = accounts.Where(a => !overviewCheckedOnly || a.IncludeInOverview).Select(a => new PreviewSource { Name = a.Name, Window = Native.Window(a), Account = a, ToggleClick = () => ToggleAccountClick(a), OpenSettings = () => ShowAccountOverlay(a) }).Where(s => s.Window != IntPtr.Zero).ToList();
+        if (!overviewCheckedOnly)
+        {
+            int session = Process.GetCurrentProcess().SessionId;
+            foreach (var process in Process.GetProcessesByName("RobloxPlayerBeta"))
+            {
+                using (process)
+                {
+                    try
+                    {
+                        IntPtr window = process.MainWindowHandle;
+                        if (process.SessionId == session && window != IntPtr.Zero && !result.Any(s => s.Window == window))
+                            result.Add(new PreviewSource { Name = "Roblox · not linked", Window = window });
+                    }
+                    catch
+                    {
+                    }
+                }
+            }
+        }
+
+        return result.ToArray();
+    }
+
+    static void RememberWindowLink(Account account)
+    {
+        try
+        {
+            if (account.Process != null && !account.Process.HasExited)
+            {
+                account.LinkedProcessId = account.Process.Id;
+                account.LinkedProcessStartedUtcTicks = account.Process.StartTime.ToUniversalTime().Ticks;
+                return;
+            }
+        }
+        catch
+        {
+        }
+
+        account.LinkedProcessId = 0;
+        account.LinkedProcessStartedUtcTicks = 0;
+    }
+
+    static void RestoreWindowLink(Account account)
+    {
+        if (account.LinkedProcessId <= 0 || account.LinkedProcessStartedUtcTicks <= 0)
+            return;
+        Process process = null;
+        try
+        {
+            process = Process.GetProcessById(account.LinkedProcessId);
+            if (!process.HasExited && process.ProcessName.Equals("RobloxPlayerBeta", StringComparison.OrdinalIgnoreCase) && process.SessionId == Process.GetCurrentProcess().SessionId && process.StartTime.ToUniversalTime().Ticks == account.LinkedProcessStartedUtcTicks && Trust.Roblox(process.MainModule.FileName))
+            {
+                account.Process = process;
+                return;
+            }
+        }
+        catch
+        {
+        }
+
+        if (process != null)
+            process.Dispose();
+    }
+
+    async Task LinkOpenWindow()
+    {
+        var account = Selected;
+        if (account == null)
+        {
+            SetStatus("Select a saved account first.");
+            return;
+        }
+
+        SetStatus("Move your cursor over the Roblox window signed in as " + account.Name + ". Linking in 3 seconds...");
+        await Task.Delay(3000);
+        if (closing || !accounts.Contains(account))
+            return;
+        IntPtr window = Native.GetAncestor(Native.WindowFromPoint(Cursor.Position), 2);
+        uint id;
+        Native.GetWindowThreadProcessId(window, out id);
+        Process process = null;
+        try
+        {
+            process = Process.GetProcessById((int)id);
+            if (!process.ProcessName.Equals("RobloxPlayerBeta", StringComparison.OrdinalIgnoreCase) || process.SessionId != Process.GetCurrentProcess().SessionId || !Trust.Roblox(process.MainModule.FileName))
+                throw new InvalidOperationException();
+            if (accounts.Any(a => a != account && a.Process != null && !SafeExited(a.Process) && a.Process.Id == process.Id))
+            {
+                process.Dispose();
+                SetStatus("That window is already linked to another saved account.");
+                return;
+            }
+
+            account.Clicking = false;
+            account.WantRun = false;
+            if (account.Process != null)
+                account.Process.Dispose();
+            account.Process = process;
+            account.Started = DateTime.UtcNow;
+            RememberWindowLink(account);
+            SaveAccountSettings(account);
+            UpdateOverlays();
+            SetStatus("Window linked to " + account.Name + ". Confirm the in-game account matches; this association was selected manually.");
+        }
+        catch
+        {
+            if (process != null)
+                process.Dispose();
+            SetStatus("No verified Roblox window was under the cursor. Try Link open window again.");
+        }
+    }
+
+    internal bool CompactLayoutFits()
+    {
+        return new[]
+        {
+            launchPage,
+            clickPage
+        }.Where(page => page.Visible).All(page => page.Controls.OfType<TwilightCard>().All(card => card.Width <= page.ClientSize.Width - page.Padding.Horizontal));
+    }
+
+    void SaveAccountSettings(Account account)
+    {
+        try
+        {
+            Store.Save(accounts);
+        }
+        catch
+        {
+            SetStatus("Could not save the latest account settings.");
+        }
+
+        if (Selected == account)
+            LoadSelected();
+    }
+
+    void ToggleAccountClick(Account account)
+    {
+        if (account.Clicking)
+        {
+            account.Clicking = false;
+            return;
+        }
+
+        if (Native.Window(account) == IntPtr.Zero)
+        {
+            SetStatus("Launch " + account.Name + " first.");
+            return;
+        }
+
+        if (account.Interval < 100)
+        {
+            SetStatus("Set a click interval of at least 100 ms for " + account.Name + ".");
+            return;
+        }
+
+        account.Count = 0;
+        account.NextClick = DateTime.UtcNow;
+        account.Clicking = true;
+        tick.Interval = 50;
+    }
+
+    void ShowAccountOverlay(Account account)
+    {
+        list.SelectedItem = account;
+        account.OverlayEnabled = true;
+        SaveAccountSettings(account);
+        FocusAccount(account);
+        UpdateOverlays();
+        ClickerOverlay overlay;
+        if (overlays.TryGetValue(account, out overlay) && !overlay.IsDisposed)
+            overlay.ExpandSettings();
+    }
+
+    void UpdateOverlays()
+    {
+        if (closing || IsDisposed)
+            return;
+        foreach (var pair in overlays.ToArray())
+        {
+            if (!accounts.Contains(pair.Key) || !pair.Key.OverlayEnabled || Native.Window(pair.Key) == IntPtr.Zero)
+            {
+                pair.Value.Dispose();
+                overlays.Remove(pair.Key);
+            }
+        }
+
+        foreach (var account in accounts.ToArray())
+        {
+            if (!account.OverlayEnabled || Native.Window(account) == IntPtr.Zero)
+                continue;
+            ClickerOverlay overlay;
+            if (!overlays.TryGetValue(account, out overlay))
+            {
+                var captured = account;
+                overlay = new ClickerOverlay(account, () => SaveAccountSettings(captured), () => ToggleAccountClick(captured));
+                overlays.Add(account, overlay);
+            }
+
+            overlay.FollowWindow();
+        }
+        overlayTimer.Interval = overlays.Values.Any(o => o.Visible) ? 250 : 1000;
+    }
+
+    internal async Task OpenCheckedAccounts()
+    {
+        if (openingBrowsers || batchBusy || resetting || closing)
+        {
+            SetStatus("Account browsers are already opening. Close account browsers cancels the remaining queue.");
+            return;
+        }
+        var selected = accounts.Where(a => a.IncludeInOverview).ToArray();
+        if (selected.Length == 0)
+        {
+            SetStatus("Check at least one account on the left first.");
+            return;
+        }
+
+        openingBrowsers = true;
+        int generation = browserGeneration;
+        bool sequential = lowMemory.Checked;
+        var cancelled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        browserQueueCancelled = cancelled;
+        try
+        {
+            foreach (var account in selected)
+            {
+                if (closing || generation != browserGeneration)
+                    break;
+                if (!accounts.Contains(account) || Running(account))
+                    continue;
+                Form browser;
+                if (!browsers.TryGetValue(account, out browser) || browser.IsDisposed)
+                {
+                    browser = CreateAccountBrowser(account, async (a, place, cancellation) =>
+                    {
+                        cancellation.ThrowIfCancellationRequested();
+                        if (closing || generation != browserGeneration || !accounts.Contains(a))
+                            throw new OperationCanceledException();
+                        a.Place = place;
+                        SaveAccountSettings(a);
+                        if (Running(a))
+                            throw new InvalidOperationException("This account already has a linked game. Click its name in the launcher to show it.");
+                        if (batchBusy || resetting)
+                            throw new InvalidOperationException("A launch batch or session reset is already running. Wait for it to finish.");
+                        if (!await EnsureMulti())
+                            throw new InvalidOperationException("The launch lock is unavailable. Your saved accounts and games were kept.");
+                        cancellation.ThrowIfCancellationRequested();
+                        if (closing || generation != browserGeneration || !accounts.Contains(a))
+                            throw new OperationCanceledException();
+                        if (AvailableMemory() < RequiredMemoryMB())
+                            throw new InvalidOperationException("Not enough free memory to start another game. Close unused apps and retry.");
+                        await Launch(a, true, cancellation);
+                    });
+                    browsers[account] = browser;
+                    var captured = browser;
+                    browser.Disposed += delegate
+                    {
+                        Form currentBrowser;
+                        if (browsers.TryGetValue(account, out currentBrowser) && currentBrowser == captured)
+                            browsers.Remove(account);
+                    };
+                }
+
+                var disposed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                EventHandler handler = (s, e) => disposed.TrySetResult(true);
+                browser.Disposed += handler;
+                try
+                {
+                    if (browser.IsDisposed) continue;
+                    SetStatus(sequential ? "Choose a game for " + account.Name + ". Close this browser or launch its game to continue to the next account." : "Opening browser for " + account.Name + ".");
+                    if (!browser.Visible) browser.Show();
+                    else browser.Activate();
+                    if (sequential)
+                    {
+                        await Task.WhenAny(disposed.Task, cancelled.Task);
+                        var accountBrowser = browser as AccountBrowser;
+                        if (accountBrowser != null && browser.IsDisposed)
+                            await Task.WhenAny(accountBrowser.ProfileCleanup, cancelled.Task);
+                    }
+                    else
+                        await Task.WhenAny(Task.Delay(200), cancelled.Task);
+                }
+                finally { browser.Disposed -= handler; }
+            }
+        }
+        finally
+        {
+            openingBrowsers = false;
+            if (browserQueueCancelled == cancelled) browserQueueCancelled = null;
+        }
+    }
+
+    internal void CloseAccountBrowsers()
+    {
+        browserGeneration++;
+        if (browserQueueCancelled != null) browserQueueCancelled.TrySetResult(true);
+        foreach (var browser in browsers.Values.ToArray())
+            if (!browser.IsDisposed) browser.Dispose();
+        browsers.Clear();
+    }
+
     void RefreshList(Account selected)
     {
         list.Items.Clear();
@@ -1051,9 +2620,11 @@ public class MainForm : Form
             kind.SelectedIndex = a.Double ? 1 : 0;
             current.Checked = a.Current;
             foreground.Checked = a.Foreground;
+            overlayEnabled.Checked = a.OverlayEnabled;
         }
 
         loading = false;
+        UpdateAccountSummary();
     }
 
     void SaveSelected()
@@ -1079,6 +2650,7 @@ public class MainForm : Form
         a.Double = kind.SelectedIndex == 1;
         a.Current = current.Checked;
         a.Foreground = foreground.Checked;
+        a.OverlayEnabled = overlayEnabled.Checked;
         try
         {
             Store.Save(accounts);
@@ -1128,6 +2700,21 @@ public class MainForm : Form
 
         if (MessageBox.Show("Remove the saved sign-in for " + a.Name + "?", "Remove account", MessageBoxButtons.YesNo) == DialogResult.Yes)
         {
+            Form browser;
+            if (browsers.TryGetValue(a, out browser))
+            {
+                if (!browser.IsDisposed)
+                    browser.Close();
+                browsers.Remove(a);
+            }
+
+            ClickerOverlay overlay;
+            if (overlays.TryGetValue(a, out overlay))
+            {
+                overlay.Dispose();
+                overlays.Remove(a);
+            }
+
             accounts.Remove(a);
             Store.Save(accounts);
             RefreshList(null);
@@ -1135,34 +2722,67 @@ public class MainForm : Form
         }
     }
 
-    bool HoldMulti()
+    async Task<bool> EnsureMulti()
     {
-        if (multi != null)
-            return true;
-        if (Process.GetProcessesByName("RobloxPlayerBeta").Length > 0)
-        {
-            SetStatus("Close Roblox yourself, including its tray app, then launch from RobloxAltsWindows. Your running windows were left open.");
+        if (PrepareLaunchOverride != null)
+            return await PrepareLaunchOverride();
+        if (closing || resetting)
             return false;
-        }
-
+        int generation = launchGeneration;
+        await preparation.WaitAsync();
         try
         {
-            bool created;
-            multi = new Mutex(false, "ROBLOX_singletonEvent", out created);
-            if (!created)
-            {
-                multi.Dispose();
-                multi = null;
-                SetStatus("Another launcher holds the Roblox lock. Close it first.");
+            if (closing || resetting || generation != launchGeneration)
                 return false;
+            string error = null;
+            if (multi == null)
+                RobloxSession.TryReserve(RobloxSession.LockName, out multi, out error);
+            SetStatus("Checking the Roblox launch lock and idle tray helpers...");
+            var clients = await Task.Run(() => RobloxSession.Inspect());
+            if (closing || resetting || generation != launchGeneration)
+                return false;
+            if (clients.Any(c => c.IdleTray))
+            {
+                SetStatus("Closing verified idle Roblox tray helpers. No game windows are being closed.");
+                await Task.Run(() => RobloxSession.CloseIdle(clients));
+                for (int wait = 0; wait < 8 && !closing && !resetting && generation == launchGeneration; wait++)
+                {
+                    bool pending = clients.Where(c => c.IdleTray).Any(c =>
+                    {
+                        try
+                        {
+                            using (var process = Process.GetProcessById(c.Id))
+                                return RobloxSession.SameProcess(c, process);
+                        }
+                        catch
+                        {
+                            return false;
+                        }
+                    });
+                    if (!pending)
+                        break;
+                    await Task.Delay(250);
+                }
+
+                for (int retry = 0; retry < 12 && !closing && !resetting && generation == launchGeneration; retry++)
+                {
+                    if (multi != null)
+                        return true;
+                    if (RobloxSession.TryReserve(RobloxSession.LockName, out multi, out error))
+                        return true;
+                    await Task.Delay(250);
+                }
             }
 
-            return true;
-        }
-        catch
-        {
-            SetStatus("Could not hold the multi-window lock. Close Roblox and other launchers first.");
+            if (multi != null && !closing && !resetting && generation == launchGeneration)
+                return true;
+            if (!closing)
+                SetStatus(error + " Use Reset Roblox session. It keeps your saved accounts and asks before closing games.");
             return false;
+        }
+        finally
+        {
+            preparation.Release();
         }
     }
 
@@ -1178,11 +2798,10 @@ public class MainForm : Form
             return;
         }
 
-        if (HoldMulti())
-            await Launch(a, true);
+        await RunBatch(new[] { a }, a.Place);
     }
 
-    async Task StartAll()
+    async Task StartAll(bool checkedOnly = false)
     {
         if (Selected == null)
             return;
@@ -1198,31 +2817,323 @@ public class MainForm : Form
             return;
         }
 
-        if (!HoldMulti())
-            return;
-        int generation = launchGeneration;
-        foreach (var a in accounts.ToArray())
+        await RunBatch(accounts.Where(a => !checkedOnly || a.IncludeInOverview).ToArray(), place);
+    }
+
+    void LaunchControls(bool enabled)
+    {
+        Action<Control> visit = null;
+        visit = root =>
         {
-            if (closing || generation != launchGeneration)
-                break;
-            a.Place = place;
-            await Launch(a, true);
-            await Task.Delay(2500);
+            foreach (Control control in root.Controls)
+            {
+                var button = control as Button;
+                if (button != null && (button.Text.StartsWith("Launch ") || button.Text == "Open checked accounts"))
+                    button.Enabled = enabled;
+                visit(control);
+            }
+        };
+        visit(this);
+    }
+
+    bool Running(Account account)
+    {
+        return account.Process != null && !SafeExited(account.Process);
+    }
+
+    long RequiredMemoryMB()
+    {
+        long estimate = 1400;
+        foreach (var account in accounts)
+        {
+            try
+            {
+                if (Running(account))
+                {
+                    account.Process.Refresh();
+                    estimate = Math.Max(estimate, account.Process.WorkingSet64 / 1048576);
+                }
+            }
+            catch
+            {
+            }
         }
 
-        if (!closing)
+        return estimate + 1024;
+    }
+
+    internal async Task RunBatch(Account[] targets, long place)
+    {
+        if (batchBusy || resetting)
+        {
+            SetStatus("Wait for the current launch/reset, or stop relaunching to cancel its queue.");
+            return;
+        }
+
+        if (targets.Length == 0)
+        {
+            SetStatus("No accounts are selected.");
+            return;
+        }
+
+        batchBusy = true;
+        if (lowMemory.Checked)
+            CloseAccountBrowsers();
+        LaunchControls(false);
+        int generation = launchGeneration, started = 0, failed = 0, existing = 0, paused = 0;
+        bool prepared = false;
+        foreach (var account in targets)
+            if (!Running(account))
+                account.LaunchStatus = "Queued";
+        list.Invalidate();
+        try
+        {
+            if (!await EnsureMulti())
+            {
+                foreach (var account in targets)
+                    if (!Running(account))
+                        account.LaunchStatus = "Blocked — reset session";
+                return;
+            }
+
+            prepared = true;
+            foreach (var account in targets)
+            {
+                Form browser;
+                if (browsers.TryGetValue(account, out browser))
+                {
+                    if (!browser.IsDisposed)
+                        browser.Close();
+                    browsers.Remove(account);
+                }
+            }
+
+            await Task.Delay(Math.Min(300, BatchDelayMilliseconds));
+            for (int index = 0; index < targets.Length; index++)
+            {
+                if (closing || generation != launchGeneration)
+                    break;
+                var account = targets[index];
+                if (Running(account))
+                {
+                    existing++;
+                    account.LaunchStatus = "Already running";
+                    continue;
+                }
+
+                if (AvailableMemory() < RequiredMemoryMB())
+                {
+                    for (int next = index; next < targets.Length; next++)
+                        if (!Running(targets[next]))
+                        {
+                            targets[next].LaunchStatus = "Paused — low memory";
+                            targets[next].WantRun = false;
+                            paused++;
+                        }
+
+                    break;
+                }
+
+                account.Place = place;
+                account.LaunchStatus = "Starting...";
+                SetStatus("Starting " + (index + 1) + "/" + targets.Length + ": " + account.Name);
+                list.Invalidate();
+                bool ready;
+                if (BatchLaunchOverride != null)
+                    ready = await BatchLaunchOverride(account);
+                else
+                {
+                    await Launch(account, true);
+                    ready = false;
+                    for (int wait = 0; wait < 48 && !closing && generation == launchGeneration; wait++)
+                    {
+                        if (Native.Window(account) != IntPtr.Zero)
+                        {
+                            ready = true;
+                            break;
+                        }
+
+                        if (!Running(account))
+                            break;
+                        await Task.Delay(250);
+                    }
+                }
+
+                if (generation != launchGeneration || closing)
+                    break;
+                if (ready)
+                {
+                    started++;
+                    account.LaunchStatus = "Running";
+                }
+                else
+                {
+                    failed++;
+                    if (!account.LaunchStatus.StartsWith("Failed"))
+                        account.LaunchStatus = "Failed — no game window";
+                }
+
+                list.Invalidate();
+                UpdateAccountSummary();
+                if (index + 1 < targets.Length)
+                    await Task.Delay(BatchDelayMilliseconds);
+            }
+
+            if (!closing)
+            {
+                foreach (var account in targets)
+                    if ((generation != launchGeneration && !Running(account)) || account.LaunchStatus == "Queued")
+                        account.LaunchStatus = "Cancelled";
+                Store.Save(accounts);
+                SetStatus(generation != launchGeneration ? "Launch queue stopped. Any games already started were left open." : "Launch results: " + started + " started, " + existing + " already running, " + failed + " failed" + (paused > 0 ? ", " + paused + " paused for memory. Close unused apps, then retry those accounts." : ". See each account's status on the left."));
+            }
+        }
+        finally
+        {
+            batchBusy = false;
+            if (!closing)
+            {
+                LaunchControls(!resetting);
+                list.Invalidate();
+                if (prepared)
+                    UpdateAccountSummary();
+            }
+        }
+    }
+
+    internal static void ClearRuntime(Account account)
+    {
+        account.Clicking = account.WantRun = account.Launching = false;
+        account.Failures = account.Count = 0;
+        account.NextClick = account.NextLaunch = account.Started = DateTime.MinValue;
+        account.LinkedProcessId = 0;
+        account.LinkedProcessStartedUtcTicks = 0;
+        if (account.Process != null)
+        {
+            account.Process.Dispose();
+            account.Process = null;
+        }
+
+        account.LaunchStatus = "Saved";
+    }
+
+    async Task ResetSession()
+    {
+        if (resetting)
+            return;
+        resetting = true;
+        LaunchControls(false);
+        StopClicks();
+        StopRelaunching();
+        List<RobloxClientInfo> clients;
+        try
+        {
+            clients = await Task.Run(() => RobloxSession.Inspect());
+        }
+        catch
+        {
+            resetting = false;
+            LaunchControls(!batchBusy);
+            SetStatus("Could not inspect Roblox clients; saved accounts were kept.");
+            return;
+        }
+
+        if (closing || IsDisposed)
+            return;
+        int games = clients.Count(c => c.Visible);
+        if (games > 0 && MessageBox.Show("Reset will close " + games + " Roblox game window(s), ending clients that do not close normally. Unsaved game progress may be lost. Saved accounts and clicker settings stay. Continue?", "Reset Roblox session", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+        {
+            resetting = false;
+            LaunchControls(!batchBusy);
+            return;
+        }
+
+        await preparation.WaitAsync();
+        try
+        {
+            SetStatus("Resetting Roblox session...");
+            if (overview != null && !overview.IsDisposed)
+                overview.Close();
+            if (interactiveLayout != null && !interactiveLayout.IsDisposed)
+                interactiveLayout.Close();
+            CloseAccountBrowsers();
+            foreach (var overlay in overlays.Values.ToArray())
+                overlay.Dispose();
+            overlays.Clear();
+            foreach (var client in clients.Where(c => c.Visible))
+                try
+                {
+                    using (var process = Process.GetProcessById(client.Id))
+                        if (RobloxSession.SameProcess(client, process))
+                            process.CloseMainWindow();
+                }
+                catch
+                {
+                }
+
+            if (games > 0)
+                await Task.Delay(2500);
+            foreach (var client in clients.Where(c => c.Visible))
+                try
+                {
+                    using (var process = Process.GetProcessById(client.Id))
+                        if (RobloxSession.SameProcess(client, process))
+                            process.Kill();
+                }
+                catch
+                {
+                }
+
+            for (int attempt = 0; attempt < 9; attempt++)
+            {
+                var remaining = await Task.Run(() => RobloxSession.Inspect());
+                if (!remaining.Any(c => c.Visible))
+                    await Task.Run(() => RobloxSession.CloseIdle(remaining));
+                if (remaining.Count == 0)
+                    break;
+                await Task.Delay(750);
+            }
+
+            foreach (var account in accounts)
+                ClearRuntime(account);
+            if (multi != null)
+            {
+                multi.Dispose();
+                multi = null;
+            }
+
+            string error;
+            bool ready = RobloxSession.TryReserve(RobloxSession.LockName, out multi, out error);
             Store.Save(accounts);
+            RefreshList(Selected);
+            SetStatus(ready ? "Reset complete. " + accounts.Count + " saved accounts kept. The launch lock is ready—choose Launch all or Launch checked." : "Reset kept your accounts, but " + error + " Close other Roblox launchers and reset again.");
+        }
+        catch
+        {
+            SetStatus("Reset could not finish. Saved accounts were kept. Close remaining Roblox clients and try Reset session again.");
+        }
+        finally
+        {
+            preparation.Release();
+            resetting = false;
+            LaunchControls(!batchBusy);
+        }
     }
 
     internal void StopRelaunching()
     {
         launchGeneration++;
+        if (closing || IsDisposed)
+            return;
+        launchRequests.Cancel();
+        launchRequests.Dispose();
+        launchRequests = new CancellationTokenSource();
         foreach (var a in accounts)
             a.WantRun = false;
         SetStatus("Automatic relaunch stopped. Existing Roblox windows stay open.");
     }
 
-    internal async Task Launch(Account a, bool manual)
+    internal async Task Launch(Account a, bool manual, CancellationToken cancellation = default(CancellationToken))
     {
         if (closing || a.Launching)
             return;
@@ -1233,17 +3144,25 @@ public class MainForm : Form
         }
 
         a.Launching = true;
+        a.LaunchStatus = "Requesting launch...";
         int generation = launchGeneration;
         long place = a.Place;
         try
         {
+            cancellation.ThrowIfCancellationRequested();
             if (manual)
                 a.Failures = 0;
             a.WantRun = true;
             string player = FindPlayer();
             if (!VerifyPlayer(player))
                 throw new Exception("Roblox executable signature could not be verified. Reinstall Roblox from its official website.");
-            string ticket = await RequestTicket(a);
+            string ticket;
+            if (RequestTicket != null)
+                ticket = await RequestTicket(a);
+            else
+                using (var request = CancellationTokenSource.CreateLinkedTokenSource(launchRequests.Token, cancellation))
+                    ticket = await Api.Ticket(a, request.Token);
+            cancellation.ThrowIfCancellationRequested();
             if (closing || generation != launchGeneration || !a.WantRun || !accounts.Contains(a))
                 return;
             if (place <= 0)
@@ -1251,15 +3170,31 @@ public class MainForm : Form
             if (a.Process != null)
                 a.Process.Dispose();
             a.Process = StartPlayer(player, Api.LaunchUri(ticket, place));
+            RememberWindowLink(a);
+            try
+            {
+                Store.Save(accounts);
+            }
+            catch
+            {
+            }
+
             a.Started = DateTime.UtcNow;
             a.NextLaunch = DateTime.UtcNow.AddSeconds(30);
+            a.LaunchStatus = "Starting game...";
             SetStatus("Launch requested for " + a.Name + ". Confirm its game window opens.");
+        }
+        catch (OperationCanceledException)
+        {
+            a.WantRun = false;
+            a.LaunchStatus = "Cancelled";
         }
         catch (Exception ex)
         {
             if (closing || generation != launchGeneration)
                 return;
             a.Failures++;
+            a.LaunchStatus = "Failed: " + ex.Message;
             a.NextLaunch = DateTime.UtcNow.AddSeconds(Math.Min(300, 15 * Math.Pow(2, Math.Min(5, a.Failures))));
             if (a.Failures >= 5)
             {
@@ -1306,6 +3241,7 @@ public class MainForm : Form
         }
 
         a.Clicking = true;
+        tick.Interval = 50;
         a.Count = 0;
         a.NextClick = DateTime.UtcNow;
         SetStatus("Autoclicker enabled for " + a.Name + ". F8 stops all clicking. Confirm the game accepts them.");
@@ -1315,6 +3251,7 @@ public class MainForm : Form
     {
         foreach (var a in accounts)
             a.Clicking = false;
+        if (!closing && !IsDisposed) tick.Interval = 1000;
         SetStatus("All autoclickers stopped.");
     }
 
@@ -1356,7 +3293,7 @@ public class MainForm : Form
             DateTime now = DateTime.UtcNow;
             foreach (var a in accounts.ToArray())
             {
-                IntPtr h = Native.Window(a);
+                IntPtr h = a.Clicking ? Native.Window(a) : IntPtr.Zero;
                 if (a.Clicking && h != IntPtr.Zero && now >= a.NextClick)
                 {
                     int x = a.X, y = a.Y;
@@ -1380,7 +3317,7 @@ public class MainForm : Form
                     a.NextClick = now.AddMilliseconds((double)Math.Max(100, a.Interval));
                 }
 
-                if (a.WantRun && a.Rejoin && !a.Launching && now >= a.NextLaunch && (a.Process == null || SafeExited(a.Process)))
+                if (!batchBusy && !resetting && a.WantRun && a.Rejoin && !a.Launching && now >= a.NextLaunch && (a.Process == null || SafeExited(a.Process)))
                 {
                     if (a.Process != null)
                     {
@@ -1398,34 +3335,42 @@ public class MainForm : Form
                         a.Clicking = false;
                         SetStatus(a.Name + ": repeated early exits; automatic relaunch stopped.");
                     }
-                    else
-                        await Launch(a, false);
+                    else if (AvailableMemory() < RequiredMemoryMB())
+                    {
+                        a.LaunchStatus = "Paused — low memory"; a.NextLaunch = DateTime.UtcNow.AddSeconds(15);
+                    }
+                    else if (await EnsureMulti()) await Launch(a, false);
+                    else a.NextLaunch = DateTime.UtcNow.AddSeconds(15);
                 }
             }
 
             if ((now - lastUi).TotalMilliseconds > 500)
             {
                 lastUi = now;
+                if (WindowState != FormWindowState.Minimized)
+                    list.Invalidate();
                 var a = Selected;
-                clickStatus.Text = a == null ? "Select or add an account." : a.Name + " — " + (a.Clicking ? "CLICKING" : "stopped") + " | click sequences sent: " + a.Count + " | " + (Native.Window(a) != IntPtr.Zero ? "window detected" : "no game window") + "\nSent clicks do not confirm that the game accepted input.";
+                UpdateAccountSummary();
+                string nextStatus = a == null ? "Select or add an account." : a.Name + " — " + (a.Clicking ? "CLICKING" : "stopped") + " | click sequences sent: " + a.Count + " | " + (Native.Window(a) != IntPtr.Zero ? "window detected" : "no game window") + "\nSent clicks do not confirm that the game accepted input.";
+                if (clickStatus.Text != nextStatus)
+                {
+                    clickStatus.Text = nextStatus;
+                    if (clickPage.Visible && WindowState != FormWindowState.Minimized)
+                        Twilight.FitPage(clickPage);
+                }
             }
         }
         finally
         {
             busy = false;
+            if (!closing && !IsDisposed)
+                tick.Interval = accounts.Any(a => a.Clicking) ? 50 : 1000;
         }
     }
 
     void Tile()
     {
-        var windows = accounts.Select(Native.Window).Where(h => h != IntPtr.Zero).ToArray();
-        if (windows.Length == 0)
-            return;
-        Rectangle r = Screen.PrimaryScreen.WorkingArea;
-        int cols = (int)Math.Ceiling(Math.Sqrt(windows.Length)), rows = (int)Math.Ceiling((double)windows.Length / cols);
-        for (int i = 0; i < windows.Length; i++)
-            Native.MoveWindow(windows[i], r.Left + i % cols * r.Width / cols, r.Top + i / cols * r.Height / rows, r.Width / cols, r.Height / rows, true);
-        SetStatus("Windows tiled. Pick click positions again if their contents moved.");
+        ShowAll(false);
     }
 
     protected override void WndProc(ref Message m)
@@ -1433,6 +3378,36 @@ public class MainForm : Form
         if (m.Msg == 0x312 && m.WParam == new IntPtr(1))
             StopClicks();
         base.WndProc(ref m);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing && !IsDisposed)
+        {
+            closing = true;
+            launchGeneration++;
+            launchRequests.Cancel();
+            launchRequests.Dispose();
+            CloseAccountBrowsers();
+            tick.Dispose();
+            overlayTimer.Dispose();
+            foreach (var overlay in overlays.Values.ToArray())
+                overlay.Dispose();
+            if (overview != null)
+                overview.Dispose();
+            if (interactiveLayout != null)
+                interactiveLayout.Dispose();
+            if (multi != null)
+            {
+                multi.Dispose();
+                multi = null;
+            }
+
+            if (IsHandleCreated)
+                Native.UnregisterHotKey(Handle, 1);
+        }
+
+        base.Dispose(disposing);
     }
 }
 
@@ -1514,9 +3489,19 @@ public static class Program
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         if (args.Contains("--self-test"))
-            return Tests.Run();
+            return Tests.WithMessageLoop(Tests.Run);
         if (args.Contains("--browser-test"))
             return BrowserTest.Run();
+        if (args.Contains("--play-button-test"))
+            return BrowserPlayTest.Run();
+        if (args.Contains("--memory-browser-test"))
+            return Tests.WithMessageLoop(Tests.RunBrowserMemoryChecks);
+        if (args.Contains("--account-test"))
+            return AccountDiagnostics.Run();
+        if (args.Contains("--ticket-test"))
+            return AccountDiagnostics.Run(true);
+        if (args.Contains("--account-browser-test"))
+            return BrowserTest.Run(true);
         bool created;
         using (var one = new Mutex(false, "Local\\RobloxAltsWindows.App", out created))
         {
@@ -1542,6 +3527,21 @@ public static class Program
 
 public static class Tests
 {
+    public static int WithMessageLoop(Func<int> test)
+    {
+        int result = 1;
+        using (var host = new QuietTestForm { ShowInTaskbar = false, Opacity = 0, StartPosition = FormStartPosition.Manual, Location = new Point(-8000, -8000) })
+        {
+            host.Shown += delegate
+            {
+                try { result = test(); }
+                finally { host.Close(); }
+            };
+            Application.Run(host);
+        }
+        return result;
+    }
+
     static void Check(bool ok, string name)
     {
         if (!ok)
@@ -1630,6 +3630,12 @@ public static class Tests
 
             results.Add("PASS: atomic save, encrypted cookie, automation off after restart");
             Check(Api.LaunchUri("a+b", 123).Contains("gameinfo:a%2Bb"), "ticket encoding");
+            Check(Api.PlaceFromPlayerLink(Api.LaunchUri("unused-ticket", 123)) == 123, "place-only player-link extraction");
+            Check(Api.PlaceFromPlayerLink("roblox-player:1+placelauncherurl:" + Uri.EscapeDataString("https://evil.test/Game/PlaceLauncher.ashx?placeId=123")) == 0, "player-link host rejection");
+            long bridged;
+            Check(BrowserPlayBridge.TryRead("https://www.roblox.com/games/123/Test", "play:123", out bridged) && bridged == 123, "browser play bridge");
+            Check(!BrowserPlayBridge.TryRead("https://evil.test/games/123/Test", "play:123", out bridged) && !BrowserPlayBridge.TryRead("https://www.roblox.com/games/123/Test", "play:999", out bridged), "browser play source and place matching");
+            Check(Store.Json.Deserialize<Account>("{\"Id\":1}").IncludeInOverview, "old accounts default to checked");
             Check(!Native.Click(IntPtr.Zero, 0, 0, 0, false), "invalid click target");
             results.Add("PASS: launch encoding and invalid click target");
             using (var target = new ClickProbe())
@@ -1652,22 +3658,63 @@ public static class Tests
             VerifyAutomation(results);
             Check(Trust.Roblox(Api.Player()), "installed Roblox signature");
             results.Add("PASS: installed Roblox publisher and Windows trust validation");
+            VerifyOverviewAndOverlay(results);
+            VerifyNonBlockingLayout(results);
+            VerifySessionResetAndBatch(results);
+            VerifyMemoryMode(results);
+            Store.Save(new List<Account> { new Account { Id = 99, Name = "DemoAccount", Cookie = "test-only-session" } });
             using (var f = new MainForm())
             {
                 Check(f.Text.StartsWith("RobloxAltsWindows"), "UI smoke");
                 f.ShowInTaskbar = false;
+                f.DiagnosticMode = true;
                 f.StartPosition = FormStartPosition.Manual;
                 f.Location = new Point(-4000, -4000);
                 f.Show();
+                Application.DoEvents();
+                Check(f.AccountSummaryText.Contains("DemoAccount") && f.AccountSummaryText.Contains("saved"), "saved account visible in summary");
+                f.Size = new Size(1536, 820);
+                Application.DoEvents();
+                f.Size = new Size(1000, 700);
+                Application.DoEvents();
+                f.Size = new Size(1536, 820);
+                Application.DoEvents();
+                using (var wide = new Bitmap(f.Width, f.Height))
+                {
+                    f.DrawToBitmap(wide, new Rectangle(Point.Empty, wide.Size));
+                    wide.Save(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "preview-wide.png"));
+                }
+                f.Size = new Size(900, 700);
                 Application.DoEvents();
                 using (var bitmap = new Bitmap(f.Width, f.Height))
                 {
                     f.DrawToBitmap(bitmap, new Rectangle(0, 0, f.Width, f.Height));
                     bitmap.Save(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "preview.png"));
                 }
+
+                f.Size = new Size(640, 480);
+                f.PerformLayout();
+                Application.DoEvents();
+                f.ShowPage(false);
+                Application.DoEvents();
+                Check(f.CompactLayoutFits(), "compact launch page fits");
+                using (var bitmap = new Bitmap(f.Width, f.Height))
+                {
+                    f.DrawToBitmap(bitmap, new Rectangle(Point.Empty, bitmap.Size));
+                    bitmap.Save(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "preview-compact.png"));
+                }
+
+                f.ShowPage(true);
+                Application.DoEvents();
+                Check(f.CompactLayoutFits(), "compact clicker page fits");
+                using (var bitmap = new Bitmap(f.Width, f.Height))
+                {
+                    f.DrawToBitmap(bitmap, new Rectangle(Point.Empty, bitmap.Size));
+                    bitmap.Save(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "preview-compact-clicker.png"));
+                }
             }
 
-            results.Add("PASS: desktop form construction");
+            results.Add("PASS: saved-account summary and both pages fit a 640x480 window");
             File.WriteAllLines(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "self-test-results.txt"), results);
             return 0;
         }
@@ -1692,17 +3739,201 @@ public static class Tests
         }
     }
 
-    static void Finish(Task task)
+    static void Finish(Task task, int milliseconds = 3000, string name = "test timed out")
     {
         var timeout = Stopwatch.StartNew();
-        while (!task.IsCompleted && timeout.ElapsedMilliseconds < 3000)
+        while (!task.IsCompleted && timeout.ElapsedMilliseconds < milliseconds)
         {
             Application.DoEvents();
             Thread.Sleep(5);
         }
 
-        Check(task.IsCompleted, "test timed out");
+        Check(task.IsCompleted, name);
         task.GetAwaiter().GetResult();
+    }
+
+    static T Field<T>(object instance, string name)
+    {
+        return (T)instance.GetType().GetField(name, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).GetValue(instance);
+    }
+
+    static IEnumerable<Control> Descendants(Control parent)
+    {
+        foreach (Control child in parent.Controls)
+        {
+            yield return child;
+            foreach (Control descendant in Descendants(child)) yield return descendant;
+        }
+    }
+
+    static void Until(Func<bool> condition, string name)
+    {
+        var timeout = Stopwatch.StartNew();
+        while (!condition() && timeout.ElapsedMilliseconds < 3000)
+        {
+            Application.DoEvents();
+            Thread.Sleep(5);
+        }
+        Check(condition(), name);
+    }
+
+    static void VerifyMemoryMode(List<string> results)
+    {
+        Store.Save(new List<Account>());
+        using (var form = new MainForm())
+        using (var running = Process.GetCurrentProcess())
+        {
+            // Keep the UI synchronization context alive as individual test browsers close.
+            IntPtr managerHandle = form.Handle;
+            form.DiagnosticMode = true;
+            form.ShowInTaskbar = false;
+            form.StartPosition = FormStartPosition.Manual;
+            form.Location = new Point(-4000, -4000);
+            form.Show();
+            Application.DoEvents();
+            form.accounts.AddRange(new[]
+            {
+                new Account { Id = 11, Name = "Memory one", Cookie = "dummy-one" },
+                new Account { Id = 12, Name = "Memory two", Cookie = "dummy-two" },
+                new Account { Id = 13, Name = "Unchecked", IncludeInOverview = false },
+                new Account { Id = 14, Name = "Running", Process = running }
+            });
+            Store.Save(form.accounts);
+            byte[] saved = File.ReadAllBytes(Path.Combine(Store.Root, "accounts.dat"));
+            var created = new List<Form>();
+            form.CreateAccountBrowser = (account, launch) =>
+            {
+                var browser = new QuietTestForm { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Location = new Point(-4000, -4000) };
+                created.Add(browser);
+                return browser;
+            };
+            var mode = Field<CheckBox>(form, "lowMemory");
+            Check(mode.Checked, "low-memory mode defaults on");
+            Task queue = form.OpenCheckedAccounts();
+            Check(created.Count == 1 && !queue.IsCompleted, "only the first checked account browser opens");
+            Finish(form.OpenCheckedAccounts());
+            Check(created.Count == 1, "duplicate browser queue is rejected");
+            created[0].Close();
+            Until(() => created.Count == 2, "closing the first browser opens the next account");
+            Check(created[0].IsDisposed && !created[1].IsDisposed, "sequential browsers never overlap");
+            created[1].Dispose();
+            Finish(queue, 3000, "sequential queue completion timed out");
+            Check(created.Count == 2, "unchecked and running accounts are skipped");
+
+            created.Clear();
+            queue = form.OpenCheckedAccounts();
+            Descendants(form).OfType<Button>().Single(b => b.Text == "Close account browsers").PerformClick();
+            Finish(queue, 3000, "close-browser cancellation timed out");
+            Check(created.Count == 1 && created.All(b => b.IsDisposed), "close browsers cancels the queued accounts");
+            Check(!running.HasExited && form.accounts[3].Process == running && saved.SequenceEqual(File.ReadAllBytes(Path.Combine(Store.Root, "accounts.dat"))), "closing browsers leaves games and stored accounts unchanged");
+
+            created.Clear();
+            mode.Checked = false;
+            Finish(form.OpenCheckedAccounts(), 3000, "parallel queue timed out");
+            Check(created.Count == 2 && created.All(b => !b.IsDisposed), "parallel mode opens both checked idle accounts");
+            mode.Checked = true;
+            Check(created.All(b => b.IsDisposed), "enabling low-memory mode closes existing browsers");
+            created.Clear();
+            queue = form.OpenCheckedAccounts();
+            mode.Checked = false;
+            Finish(queue, 3000, "mode-change cancellation timed out");
+            Check(created.Count == 1 && created[0].IsDisposed, "changing mode cancels a sequential queue");
+
+            var timer = Field<System.Windows.Forms.Timer>(form, "tick");
+            Check(timer.Interval == 1000, "idle automation polls once a second");
+            form.accounts[0].Clicking = true;
+            Finish(form.Tick());
+            Check(timer.Interval == 50, "active clicker switches to fast polling");
+            Native.PostMessage(form.Handle, 0x312, new IntPtr(1), IntPtr.Zero);
+            Application.DoEvents();
+            Check(timer.Interval == 1000 && !form.accounts[0].Clicking, "F8 immediately restores idle polling");
+            Check(Field<System.Windows.Forms.Timer>(form, "overlayTimer").Interval == 1000, "no visible overlay uses slower polling");
+
+            form.FindPlayer = () => "test-player";
+            form.VerifyPlayer = p => true;
+            int starts = 0;
+            form.StartPlayer = (p, uri) => { starts++; return null; };
+            var ticket = new TaskCompletionSource<string>();
+            form.RequestTicket = a => ticket.Task;
+            using (var cancellation = new CancellationTokenSource())
+            {
+                form.accounts[0].Place = 123;
+                Task launch = form.Launch(form.accounts[0], true, cancellation.Token);
+                cancellation.Cancel();
+                ticket.SetResult("dummy-ticket");
+                Finish(launch);
+                Check(starts == 0 && !form.accounts[0].WantRun && form.accounts[0].LaunchStatus == "Cancelled", "closing browser cancels pending launch without enabling retries");
+            }
+
+            created.Clear();
+            mode.Checked = true;
+            queue = form.OpenCheckedAccounts();
+            form.Dispose();
+            Finish(queue, 3000, "manager disposal cancellation timed out");
+            Check(created.Count == 1 && created[0].IsDisposed && !running.HasExited, "manager disposal cancels browsers and leaves game processes alive");
+        }
+        results.Add("PASS: sequential/parallel browser modes; checked/running filters; duplicate and cancelled queues; close/mode-change/dispose preserve accounts and processes; pending browser launch cancellation; idle/active/F8 polling");
+    }
+
+    public static int RunBrowserMemoryChecks()
+    {
+        string originalRoot = Store.Root;
+        Store.Root = Path.Combine(Path.GetTempPath(), "RobloxAltsWindows-memory-" + Guid.NewGuid().ToString("N"));
+        string result;
+        int code = 1;
+        try
+        {
+            var account = new Account { Id = 1, Name = "Synthetic browser" };
+            Func<AccountBrowser> create = () => new AccountBrowser(account, (a, p, c) => Task.FromResult(true))
+            {
+                DiagnosticMode = true, ShowInTaskbar = false,
+                StartPosition = FormStartPosition.Manual, Location = new Point(-4000, -4000)
+            };
+            using (var browser = create())
+            {
+                browser.InitializeOverride = core =>
+                {
+                    core.NavigateToString("<html><body>Isolated memory-mode check</body></html>");
+                    return Task.FromResult(true);
+                };
+                browser.Show();
+                Until(() => browser.InitializationStarted, "account browser initialization begins");
+                Finish(browser.Initialization, 30000);
+                var web = Field<WebView2>(browser, "web");
+                Check(web.CoreWebView2 != null, "real account browser initialized without credentials");
+                browser.SetMemoryTarget(true);
+                Check(web.CoreWebView2.MemoryUsageTargetLevel == CoreWebView2MemoryUsageTargetLevel.Low, "inactive browser requests lower memory");
+                browser.SetMemoryTarget(false);
+                Check(web.CoreWebView2.MemoryUsageTargetLevel == CoreWebView2MemoryUsageTargetLevel.Normal, "reactivated browser restores normal memory target");
+                browser.Close();
+                Finish(browser.ProfileCleanup, 30000);
+                Check(web.IsDisposed, "closing account browser disposes WebView2");
+            }
+            using (var early = create())
+            {
+                bool configured = false;
+                early.InitializeOverride = core => { configured = true; return Task.FromResult(true); };
+                early.Show();
+                Until(() => early.InitializationStarted, "early-close browser initialization begins");
+                early.Close();
+                Finish(early.Initialization, 30000);
+                Finish(early.ProfileCleanup, 30000);
+                Check(!configured && early.IsDisposed, "closing during initialization never configures or navigates a late browser");
+            }
+            Check(!Directory.Exists(Store.Root) || Directory.GetDirectories(Store.Root).Length == 0, "both temporary browser profiles were removed");
+            result = "PASS: actual WebView2 initializes with synthetic content and no saved accounts; low/normal memory targets apply; Close disposes WebView2 and removes its profile; closing during initialization safely cleans the late environment. No Roblox games were launched or closed.";
+            code = 0;
+        }
+        catch (Exception ex) { result = "FAIL: " + ex.Message; }
+        finally
+        {
+            string testRoot = Store.Root;
+            Store.Root = originalRoot;
+            if (Directory.Exists(testRoot) && Directory.GetFileSystemEntries(testRoot).Length == 0)
+                Directory.Delete(testRoot);
+        }
+        File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "memory-browser-test-results.txt"), result);
+        return code;
     }
 
     static void VerifyAutomation(List<string> results)
@@ -1718,6 +3949,7 @@ public static class Tests
             form.accounts.Add(a);
             form.FindPlayer = () => "test-player";
             form.VerifyPlayer = p => true;
+            form.PrepareLaunchOverride = () => Task.FromResult(true); form.AvailableMemory = () => long.MaxValue;
             int starts = 0;
             form.StartPlayer = (p, u) =>
             {
@@ -1759,9 +3991,281 @@ public static class Tests
 
         results.Add("PASS: stop cancels pending launch; F8 stops both accounts; failed first launch retries and stops after five failures");
     }
+
+    static void VerifyOverviewAndOverlay(List<string> results)
+    {
+        foreach (int count in new[]
+        {
+            0,
+            1,
+            2,
+            3,
+            6,
+            12
+        }
+
+        )
+        {
+            var area = new Rectangle(0, 0, 1280, 720);
+            Rectangle[] grid = OverviewForm.Grid(count, area);
+            Check(grid.Length == count && grid.All(r => area.Contains(r)), "overview grid bounds");
+            for (int i = 0; i < grid.Length; i++)
+                for (int j = i + 1; j < grid.Length; j++)
+                    Check(!grid[i].IntersectsWith(grid[j]), "overview tiles do not overlap");
+        }
+
+        using (var first = new ClickProbe())
+        using (var second = new ClickProbe())
+        {
+            first.ShowInTaskbar = second.ShowInTaskbar = false;
+            first.StartPosition = second.StartPosition = FormStartPosition.Manual;
+            first.Location = new Point(-3500, -3500);
+            second.Location = new Point(-3300, -3500);
+            first.Show();
+            second.Show();
+            Application.DoEvents();
+            PreviewSource[] sources =
+            {
+                new PreviewSource
+                {
+                    Name = "Test one",
+                    Window = first.Handle
+                },
+                new PreviewSource
+                {
+                    Name = "Test two",
+                    Window = second.Handle
+                }
+            };
+            using (var overview = new OverviewForm(() => sources))
+            {
+                overview.DiagnosticMode = true;
+                overview.WindowState = FormWindowState.Normal;
+                overview.Bounds = new Rectangle(-4000, -4000, 800, 600);
+                overview.Show();
+                Application.DoEvents();
+                overview.RefreshSources();
+                Check(overview.TileCount == 2 && overview.RegisteredPreviewCount == 2, "two real DWM thumbnail registrations");
+                sources = sources.Take(1).ToArray();
+                overview.RefreshSources();
+                Check(overview.TileCount == 1 && overview.RegisteredPreviewCount == 1, "overview follows running count");
+                overview.Close();
+                Check(!first.IsDisposed && !second.IsDisposed, "closing overview preserves source windows");
+            }
+        }
+
+        var account = new Account
+        {
+            Name = "Overlay test",
+            Interval = 1000,
+            Clicking = true
+        };
+        var other = new Account
+        {
+            Name = "Other account",
+            Interval = 2000
+        };
+        int saves = 0;
+        using (var overlay = new ClickerOverlay(account, () => saves++, () => account.Clicking = !account.Clicking))
+        {
+            var field = typeof(ClickerOverlay).GetField("milliseconds", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            ((NumericUpDown)field.GetValue(overlay)).Value = 250;
+            Check(account.Interval == 1250 && !account.Clicking && other.Interval == 2000 && saves == 1, "overlay settings stay per-account and pause during edits");
+            overlay.ExpandSettings();
+            overlay.Location = new Point(-4000, -4000);
+            overlay.Show();
+            Application.DoEvents();
+            using (var bitmap = new Bitmap(overlay.Width, overlay.Height))
+            {
+                overlay.DrawToBitmap(bitmap, new Rectangle(Point.Empty, bitmap.Size));
+                bitmap.Save(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "preview-overlay.png"));
+            }
+        }
+
+        results.Add("PASS: grid layouts for 0–12 windows; real DWM previews; dynamic window count; overview close preserves windows; independent overlay settings");
+    }
+
+    static void VerifySessionResetAndBatch(List<string> results)
+    {
+        string name = "Local\\RobloxAltsWindows-Test-" + Guid.NewGuid().ToString("N");
+        Mutex lease, other;
+        string error;
+        using (var occupied = new EventWaitHandle(false, EventResetMode.ManualReset, name))
+        {
+            Check(!RobloxSession.TryReserve(name, out lease, out error) && lease == null && !occupied.SafeWaitHandle.IsClosed, "existing event is never taken over");
+        }
+
+        Check(RobloxSession.TryReserve(name, out lease, out error), "released event allows fresh reservation");
+        using (lease)
+            Check(!RobloxSession.TryReserve(name, out other, out error) && other == null, "another launch lock is not stolen");
+        Check(RobloxSession.IdleEligible(true, true, false, true, false, 10, 150), "verified idle tray accepted");
+        Check(!RobloxSession.IdleEligible(true, true, true, true, false, 10, 150), "visible game rejected from idle cleanup");
+        Check(!RobloxSession.IdleEligible(true, false, false, true, false, 10, 150) && !RobloxSession.IdleEligible(false, true, false, true, false, 10, 150), "unverified or other-user process rejected");
+        Check(!RobloxSession.IdleEligible(true, true, false, true, true, 10, 150) && !RobloxSession.IdleEligible(true, true, false, false, false, 10, 150) && !RobloxSession.IdleEligible(true, true, false, true, false, 1, 150) && !RobloxSession.IdleEligible(true, true, false, true, false, 10, 500), "active, young, non-tray, and heavy processes rejected");
+        var kept = new Account
+        {
+            Id = 101,
+            Name = "Reset test",
+            Cookie = "test-cookie",
+            Interval = 2400,
+            X = 34,
+            IncludeInOverview = false,
+            Clicking = true,
+            WantRun = true,
+            Launching = true,
+            LinkedProcessId = 123,
+            LinkedProcessStartedUtcTicks = 456,
+            Count = 99,
+            Failures = 4
+        };
+        MainForm.ClearRuntime(kept);
+        Check(kept.Id == 101 && kept.Cookie == "test-cookie" && kept.Interval == 2400 && kept.X == 34 && !kept.IncludeInOverview && !kept.Clicking && !kept.WantRun && !kept.Launching && kept.LinkedProcessId == 0 && kept.LinkedProcessStartedUtcTicks == 0 && kept.Count == 0, "reset clears only runtime state and preserves accounts/settings");
+        using (var form = new MainForm())
+        {
+            form.accounts.Clear();
+            var targets = new[]
+            {
+                new Account
+                {
+                    Id = 1,
+                    Name = "Batch one"
+                },
+                new Account
+                {
+                    Id = 2,
+                    Name = "Batch two"
+                },
+                new Account
+                {
+                    Id = 3,
+                    Name = "Batch three"
+                }
+            };
+            form.accounts.AddRange(targets);
+            form.PrepareLaunchOverride = () => Task.FromResult(true);
+            form.AvailableMemory = () => long.MaxValue;
+            form.BatchDelayMilliseconds = 0;
+            var order = new List<long>();
+            form.BatchLaunchOverride = account =>
+            {
+                order.Add(account.Id);
+                return Task.FromResult(account.Id != 2);
+            };
+            Finish(form.RunBatch(targets, 123));
+            Check(order.SequenceEqual(new long[] { 1, 2, 3 }) && targets[0].LaunchStatus == "Running" && targets[1].LaunchStatus.StartsWith("Failed") && targets[2].LaunchStatus == "Running", "batch continues after an individual failure and records results");
+            var pending = new TaskCompletionSource<bool>();
+            order.Clear();
+            form.BatchLaunchOverride = account =>
+            {
+                order.Add(account.Id);
+                return pending.Task;
+            };
+            Task first = form.RunBatch(targets, 123);
+            Finish(form.RunBatch(targets, 123));
+            Check(order.Count == 1, "concurrent batch is rejected");
+            form.StopRelaunching();
+            pending.SetResult(true);
+            Finish(first);
+            Check(order.Count == 1 && targets[1].LaunchStatus == "Cancelled", "stop cancels remaining queued accounts");
+            form.AvailableMemory = () => 0;
+            order.Clear();
+            Finish(form.RunBatch(targets, 123));
+            Check(order.Count == 0 && targets.All(a => a.LaunchStatus.Contains("low memory")), "low-memory batch pause is explicit");
+        }
+
+        results.Add("PASS: real lock collisions recover without taking over another handle; idle cleanup guards; reset preserves account settings; sequential batches report failures, reject overlap, cancel, and pause for memory");
+    }
+
+    static void VerifyNonBlockingLayout(List<string> results)
+    {
+        using (var probe = new ClickProbe())
+        {
+            probe.StartPosition = FormStartPosition.Manual;
+            probe.Bounds = new Rectangle(200, 200, 240, 160);
+            IntPtr handle = probe.Handle;
+            var before = new Native.WindowPlacement
+            {
+                Length = (uint)Marshal.SizeOf(typeof(Native.WindowPlacement))
+            };
+            Check(Native.GetWindowPlacement(handle, ref before), "read original window placement");
+            var state = WindowLayoutState.Capture(handle);
+            Check(state != null && state.MoveTo(new Rectangle(300, 240, 280, 190)), "queue direct window layout");
+            state.Restore();
+            Application.DoEvents();
+            var after = new Native.WindowPlacement
+            {
+                Length = (uint)Marshal.SizeOf(typeof(Native.WindowPlacement))
+            };
+            Check(Native.GetWindowPlacement(handle, ref after) && before.NormalPosition.Left == after.NormalPosition.Left && before.NormalPosition.Top == after.NormalPosition.Top && before.NormalPosition.Right == after.NormalPosition.Right && before.NormalPosition.Bottom == after.NormalPosition.Bottom, "restore original position and size");
+            IntPtr focused = Native.GetForegroundWindow();
+            if (focused != handle)
+                Check(!Native.RealClick(handle, 10, 10, 0, false) && Native.GetForegroundWindow() == focused, "automatic foreground click never steals focus");
+        }
+
+        using (var ready = new ManualResetEvent(false))
+        using (var entered = new ManualResetEvent(false))
+        using (var release = new ManualResetEvent(false))
+        {
+            IntPtr handle = IntPtr.Zero;
+            uint threadId = 0;
+            var thread = new Thread(() =>
+            {
+                using (var probe = new BusyWindowProbe(entered, release))
+                {
+                    threadId = Native.GetCurrentThreadId();
+                    handle = probe.Handle;
+                    ready.Set();
+                    Application.Run();
+                }
+            });
+            thread.IsBackground = true;
+            thread.SetApartmentState(ApartmentState.STA);
+            thread.Start();
+            try
+            {
+                Check(ready.WaitOne(3000), "busy window initialized");
+                Native.PostMessage(handle, 0x8001, IntPtr.Zero, IntPtr.Zero);
+                Check(entered.WaitOne(1000), "busy window reached blocked handler");
+                var timer = Stopwatch.StartNew();
+                Check(Native.PlaceWindowAsync(handle, new Rectangle(250, 220, 240, 170)), "async layout request queued");
+                Check(timer.ElapsedMilliseconds < 500, "layout does not wait for a blocked game-like window");
+            }
+            finally
+            {
+                release.Set();
+                if (threadId != 0)
+                    Native.PostThreadMessage(threadId, 0x12, IntPtr.Zero, IntPtr.Zero);
+                thread.Join(3000);
+            }
+        }
+
+        results.Add("PASS: window layout restores size/position; blocked-window resizing stays responsive; inactive-game clicks never switch focus");
+    }
 }
 
-public class ClickProbe : Form
+public class BusyWindowProbe : QuietTestForm
+{
+    ManualResetEvent entered, release;
+    public BusyWindowProbe(ManualResetEvent started, ManualResetEvent finish)
+    {
+        entered = started;
+        release = finish;
+    }
+
+    protected override void WndProc(ref Message message)
+    {
+        if (message.Msg == 0x8001)
+        {
+            entered.Set();
+            release.WaitOne(2000);
+            return;
+        }
+
+        base.WndProc(ref message);
+    }
+}
+
+public class ClickProbe : QuietTestForm
 {
     public int Down, Up, RightDown, RightUp;
     public ClickProbe()
@@ -1783,14 +4287,700 @@ public class ClickProbe : Form
     }
 }
 
-public static class BrowserTest
+public sealed class WindowLayoutState
+{
+    public IntPtr Window;
+    Native.WindowPlacement original;
+    uint processId;
+    long started;
+    bool restored;
+    public static WindowLayoutState Capture(IntPtr window)
+    {
+        var placement = new Native.WindowPlacement
+        {
+            Length = (uint)Marshal.SizeOf(typeof(Native.WindowPlacement))
+        };
+        if (!Native.GetWindowPlacement(window, ref placement))
+            return null;
+        uint id;
+        Native.GetWindowThreadProcessId(window, out id);
+        try
+        {
+            using (var process = Process.GetProcessById((int)id))
+                return new WindowLayoutState
+                {
+                    Window = window,
+                    original = placement,
+                    processId = id,
+                    started = process.StartTime.ToUniversalTime().Ticks
+                };
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public bool MoveTo(Rectangle bounds)
+    {
+        if (!Native.IsWindow(Window))
+            return false;
+        int originalWidth = original.NormalPosition.Right - original.NormalPosition.Left;
+        int originalHeight = original.NormalPosition.Bottom - original.NormalPosition.Top;
+        if (originalWidth > 0 && originalHeight > 0)
+        {
+            int width = Math.Min(bounds.Width, originalWidth), height = Math.Min(bounds.Height, originalHeight);
+            bounds = new Rectangle(bounds.Left + (bounds.Width - width) / 2, bounds.Top + (bounds.Height - height) / 2, width, height);
+        }
+
+        if (Native.IsIconic(Window) || original.ShowCommand == 3)
+            Native.ShowWindowAsync(Window, 9);
+        return Native.PlaceWindowAsync(Window, bounds);
+    }
+
+    public void Restore()
+    {
+        if (restored)
+            return;
+        restored = true;
+        uint id;
+        Native.GetWindowThreadProcessId(Window, out id);
+        if (id != processId)
+            return;
+        try
+        {
+            using (var process = Process.GetProcessById((int)id))
+                if (process.HasExited || process.StartTime.ToUniversalTime().Ticks != started)
+                    return;
+        }
+        catch
+        {
+            return;
+        }
+
+        var placement = original;
+        placement.Length = (uint)Marshal.SizeOf(typeof(Native.WindowPlacement));
+        placement.Flags |= 4;
+        Native.SetWindowPlacement(Window, ref placement);
+    }
+}
+
+public class InteractiveLayoutForm : Form
+{
+    Func<PreviewSource[]> provider;
+    Dictionary<IntPtr, WindowLayoutState> saved = new Dictionary<IntPtr, WindowLayoutState>();
+    IntPtr[] current = new IntPtr[0];
+    Rectangle previousArea;
+    bool keep;
+    Label information = new Label
+    {
+        Dock = DockStyle.Top,
+        Height = 30,
+        Padding = new Padding(8, 5, 0, 0)
+    };
+    System.Windows.Forms.Timer refresh = new System.Windows.Forms.Timer
+    {
+        Interval = 1000
+    };
+    public InteractiveLayoutForm(Func<PreviewSource[]> sources, Action stopClicks, Action openLauncher)
+    {
+        provider = sources;
+        Text = "Game layout — close this toolbar to restore windows";
+        FormBorderStyle = FormBorderStyle.FixedToolWindow;
+        MaximizeBox = false;
+        MinimizeBox = false;
+        TopMost = true;
+        ShowInTaskbar = true;
+        StartPosition = FormStartPosition.Manual;
+        Font = new Font("Segoe UI", 9);
+        ClientSize = new Size(540, 76);
+        Rectangle screen = Screen.FromPoint(Cursor.Position).WorkingArea;
+        Location = new Point(screen.Left + Math.Max(0, (screen.Width - Width) / 2), screen.Top + 4);
+        var buttons = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            Padding = new Padding(5, 1, 0, 0),
+            WrapContents = false
+        };
+        Action<string, int, Action> add = (text, width, action) =>
+        {
+            var button = new TwilightButton
+            {
+                Text = text,
+                Width = width,
+                Height = 31
+            };
+            button.Click += delegate
+            {
+                action();
+            };
+            buttons.Controls.Add(button);
+        };
+        add("Restore & close", 130, () => Close());
+        add("Keep layout", 110, () =>
+        {
+            keep = true;
+            Close();
+        });
+        add("Stop clicks (F8)", 125, stopClicks);
+        add("Open launcher", 125, openLauncher);
+        Controls.Add(buttons);
+        Controls.Add(information);
+        Twilight.Apply(this);
+        KeyPreview = true;
+        KeyDown += delegate (object sender, KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Escape)
+            {
+                e.SuppressKeyPress = true;
+                Close();
+            }
+        };
+        Shown += delegate
+        {
+            Twilight.DarkTitleBar(this);
+            RefreshLayout();
+            refresh.Start();
+        };
+        refresh.Tick += delegate
+        {
+            RefreshLayout();
+        };
+        FormClosed += delegate
+        {
+            refresh.Stop();
+            RestoreWindows();
+        };
+    }
+
+    void RefreshLayout()
+    {
+        if (IsDisposed)
+            return;
+        var windows = provider().Select(s => s.Window).Where(h => h != IntPtr.Zero && Native.IsWindow(h)).Distinct().ToArray();
+        Rectangle screen = Screen.FromControl(this).WorkingArea;
+        Rectangle area = new Rectangle(screen.Left + 4, screen.Top + Height + 12, Math.Max(1, screen.Width - 8), Math.Max(1, screen.Height - Height - 16));
+        information.Text = windows.Length + " games · Play directly in each window · F8 stops clicks";
+        if (current.SequenceEqual(windows) && previousArea == area)
+            return;
+        current = windows;
+        previousArea = area;
+        Rectangle[] grid = OverviewForm.Grid(windows.Length, area);
+        for (int index = 0; index < windows.Length; index++)
+        {
+            WindowLayoutState state;
+            if (!saved.TryGetValue(windows[index], out state))
+            {
+                state = WindowLayoutState.Capture(windows[index]);
+                if (state == null)
+                    continue;
+                saved.Add(windows[index], state);
+            }
+
+            state.MoveTo(grid[index]);
+        }
+    }
+
+    void RestoreWindows()
+    {
+        if (!keep)
+            foreach (var state in saved.Values)
+                state.Restore();
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            refresh.Dispose();
+            RestoreWindows();
+        }
+
+        base.Dispose(disposing);
+    }
+}
+
+public class PreviewSource
+{
+    public string Name;
+    public IntPtr Window;
+    public Account Account;
+    public Action ToggleClick, OpenSettings;
+}
+
+public class OverviewForm : Form
+{
+    internal bool DiagnosticMode;
+    protected override bool ShowWithoutActivation
+    {
+        get
+        {
+            return DiagnosticMode;
+        }
+    }
+
+    public string ScopeLabel = "All windows";
+    [StructLayout(LayoutKind.Sequential)]
+    struct ThumbnailProperties
+    {
+        public uint Flags;
+        public Native.Rect Destination, Source;
+        public byte Opacity;
+        [MarshalAs(UnmanagedType.Bool)]
+        public bool Visible;
+        [MarshalAs(UnmanagedType.Bool)]
+        public bool ClientOnly;
+    }
+
+    [DllImport("dwmapi.dll")]
+    static extern int DwmRegisterThumbnail(IntPtr destination, IntPtr source, out IntPtr thumbnail);
+    [DllImport("dwmapi.dll")]
+    static extern int DwmUpdateThumbnailProperties(IntPtr thumbnail, ref ThumbnailProperties properties);
+    [DllImport("dwmapi.dll")]
+    static extern int DwmUnregisterThumbnail(IntPtr thumbnail);
+    Func<PreviewSource[]> provider;
+    PreviewSource[] sources = new PreviewSource[0];
+    List<IntPtr> thumbnails = new List<IntPtr>();
+    List<Rectangle> tiles = new List<Rectangle>();
+    System.Windows.Forms.Timer refresh = new System.Windows.Forms.Timer
+    {
+        Interval = 700
+    };
+    Button exit = new TwilightButton
+    {
+        Text = "Close overview (Esc)",
+        Width = 185,
+        Height = 36,
+        Anchor = AnchorStyles.Top | AnchorStyles.Right
+    };
+    internal int RegisteredPreviewCount
+    {
+        get
+        {
+            return thumbnails.Count(t => t != IntPtr.Zero);
+        }
+    }
+
+    internal int TileCount
+    {
+        get
+        {
+            return tiles.Count;
+        }
+    }
+
+    public OverviewForm(Func<PreviewSource[]> getSources)
+    {
+        provider = getSources;
+        Text = "Preview only — click a tile to switch to its game";
+        FormBorderStyle = FormBorderStyle.Sizable;
+        StartPosition = FormStartPosition.Manual;
+        Bounds = Screen.FromPoint(Cursor.Position).Bounds;
+        WindowState = FormWindowState.Maximized;
+        BackColor = Twilight.Background;
+        ForeColor = Twilight.Text;
+        Font = new Font("Segoe UI", 10);
+        DoubleBuffered = true;
+        KeyPreview = true;
+        Controls.Add(exit);
+        Twilight.Apply(exit);
+        exit.Click += delegate
+        {
+            Close();
+        };
+        KeyDown += delegate (object sender, KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Escape)
+            {
+                e.SuppressKeyPress = true;
+                Close();
+            }
+        };
+        Resize += delegate
+        {
+            PositionTiles();
+        };
+        Shown += delegate
+        {
+            RefreshSources();
+            refresh.Start();
+        };
+        refresh.Tick += delegate
+        {
+            RefreshSources();
+        };
+        FormClosed += delegate
+        {
+            refresh.Stop();
+            ReleaseThumbnails();
+        };
+    }
+
+    internal static Rectangle[] Grid(int count, Rectangle area)
+    {
+        if (count <= 0 || area.Width <= 0 || area.Height <= 0)
+            return new Rectangle[0];
+        int columns = Math.Min(count, Math.Max(1, (int)Math.Ceiling(Math.Sqrt(count * (double)area.Width / area.Height / 1.6))));
+        int rows = (int)Math.Ceiling((double)count / columns);
+        const int gap = 12;
+        var result = new Rectangle[count];
+        for (int i = 0; i < count; i++)
+        {
+            int left = area.Left + i % columns * area.Width / columns;
+            int top = area.Top + i / columns * area.Height / rows;
+            result[i] = new Rectangle(left, top, Math.Max(1, area.Width / columns - gap), Math.Max(1, area.Height / rows - gap));
+        }
+
+        return result;
+    }
+
+    internal void RefreshSources()
+    {
+        if (IsDisposed)
+            return;
+        var next = provider().Where(s => s.Window != IntPtr.Zero).ToArray();
+        if (!next.Select(s => s.Window).SequenceEqual(sources.Select(s => s.Window)))
+        {
+            ReleaseThumbnails();
+            sources = next;
+            foreach (var source in sources)
+            {
+                IntPtr thumbnail = IntPtr.Zero;
+                try
+                {
+                    if (DwmRegisterThumbnail(Handle, source.Window, out thumbnail) != 0)
+                        thumbnail = IntPtr.Zero;
+                }
+                catch
+                {
+                    thumbnail = IntPtr.Zero;
+                }
+
+                thumbnails.Add(thumbnail);
+            }
+        }
+        else
+            sources = next;
+        PositionTiles();
+    }
+
+    void PositionTiles()
+    {
+        exit.Location = new Point(Math.Max(10, ClientSize.Width - exit.Width - 20), 20);
+        tiles = Grid(sources.Length, new Rectangle(20, 94, Math.Max(1, ClientSize.Width - 28), Math.Max(1, ClientSize.Height - 126))).ToList();
+        for (int i = 0; i < tiles.Count && i < thumbnails.Count; i++)
+        {
+            if (thumbnails[i] == IntPtr.Zero)
+                continue;
+            Rectangle target = Rectangle.Inflate(tiles[i], -6, -6);
+            target.Y += 29;
+            target.Height = Math.Max(1, target.Height - 29);
+            Native.Rect source;
+            if (Native.GetClientRect(sources[i].Window, out source) && source.Right > 0 && source.Bottom > 0)
+            {
+                double ratio = Math.Min((double)target.Width / source.Right, (double)target.Height / source.Bottom);
+                int width = Math.Max(1, (int)(source.Right * ratio)), height = Math.Max(1, (int)(source.Bottom * ratio));
+                target = new Rectangle(target.Left + (target.Width - width) / 2, target.Top + (target.Height - height) / 2, width, height);
+            }
+
+            var properties = new ThumbnailProperties
+            {
+                Flags = 1 | 4 | 8 | 16,
+                Opacity = 255,
+                Visible = true,
+                ClientOnly = true,
+                Destination = new Native.Rect
+                {
+                    Left = target.Left,
+                    Top = target.Top,
+                    Right = target.Right,
+                    Bottom = target.Bottom
+                }
+            };
+            try
+            {
+                DwmUpdateThumbnailProperties(thumbnails[i], ref properties);
+            }
+            catch
+            {
+            }
+        }
+
+        Invalidate();
+    }
+
+    void ReleaseThumbnails()
+    {
+        foreach (IntPtr thumbnail in thumbnails)
+            if (thumbnail != IntPtr.Zero)
+                try
+                {
+                    DwmUnregisterThumbnail(thumbnail);
+                }
+                catch
+                {
+                }
+
+        thumbnails.Clear();
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        if (e.Button != MouseButtons.Left)
+            return;
+        for (int i = 0; i < tiles.Count; i++)
+            if (tiles[i].Contains(e.Location))
+            {
+                if (e.Y < tiles[i].Top + 34 && e.X >= tiles[i].Right - 83 && sources[i].ToggleClick != null)
+                {
+                    var source = sources[i];
+                    if (e.X >= tiles[i].Right - 43 && source.OpenSettings != null)
+                    {
+                        Close();
+                        source.OpenSettings();
+                    }
+                    else
+                    {
+                        if (source.Account != null && source.Account.Foreground)
+                            Close();
+                        source.ToggleClick();
+                        Invalidate();
+                    }
+
+                    return;
+                }
+
+                IntPtr window = sources[i].Window;
+                Close();
+                if (Native.IsIconic(window))
+                    Native.ShowWindowAsync(window, 9);
+                Native.SetForegroundWindow(window);
+                break;
+            }
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        using (var titleFont = new Font("Segoe UI Semibold", 20))
+        using (var brush = new SolidBrush(Twilight.Text))
+            e.Graphics.DrawString(ScopeLabel + "  /  " + sources.Length, titleFont, brush, 20, 18);
+        TextRenderer.DrawText(e.Graphics, "VIEW ONLY: click a tile to switch to its real game window. Use the title-bar X to close.", Font, new Point(23, 60), Twilight.Lavender);
+        if (sources.Length == 0)
+            TextRenderer.DrawText(e.Graphics, "No game windows launched through this app yet.\nChoose a saved account, enter a game, and click Launch selected.", Font, ClientRectangle, Twilight.Lavender, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak);
+        for (int i = 0; i < tiles.Count; i++)
+        {
+            Rectangle tile = tiles[i];
+            using (var path = Twilight.Round(tile, 8))
+            using (var brush = new SolidBrush(Twilight.Surface))
+            using (var pen = new Pen(Twilight.Border))
+            {
+                e.Graphics.FillPath(brush, path);
+                e.Graphics.DrawPath(pen, path);
+            }
+
+            TextRenderer.DrawText(e.Graphics, sources[i].Name, Font, new Rectangle(tile.Left + 10, tile.Top + 5, Math.Max(1, tile.Width - (sources[i].ToggleClick == null ? 20 : 100)), 24), Twilight.Text, TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter);
+            if (sources[i].ToggleClick != null)
+            {
+                using (var small = new Font("Segoe UI", 8))
+                {
+                    TextRenderer.DrawText(e.Graphics, sources[i].Account != null && sources[i].Account.Clicking ? "Stop" : "Start", small, new Rectangle(tile.Right - 82, tile.Top + 5, 39, 24), Twilight.Lavender, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                    TextRenderer.DrawText(e.Graphics, "Edit", small, new Rectangle(tile.Right - 42, tile.Top + 5, 37, 24), Twilight.Lavender, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                }
+            }
+
+            if (i >= thumbnails.Count || thumbnails[i] == IntPtr.Zero)
+                TextRenderer.DrawText(e.Graphics, "Preview unavailable — click to show window", Font, tile, Twilight.Lavender, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak);
+        }
+
+        TextRenderer.DrawText(e.Graphics, "Esc closes overview  ·  F8 stops clickers  ·  Restore minimized games if previews pause", Font, new Point(23, Math.Max(0, ClientSize.Height - 27)), Twilight.Lavender);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            refresh.Dispose();
+            ReleaseThumbnails();
+        }
+
+        base.Dispose(disposing);
+    }
+}
+
+public static class AccountDiagnostics
+{
+    public static int Run(bool requestTicket = false)
+    {
+        int total = 0, accepted = 0;
+        string result;
+        try
+        {
+            var saved = Store.Load();
+            total = saved.Count;
+            foreach (var account in saved)
+            {
+                try
+                {
+                    var identified = Api.Identify(account.Cookie).GetAwaiter().GetResult();
+                    if (identified.Id == account.Id)
+                    {
+                        if (requestTicket)
+                        {
+                            string ticket = Api.Ticket(account).GetAwaiter().GetResult();
+                            if (string.IsNullOrEmpty(ticket))
+                                continue;
+                            ticket = null;
+                        }
+
+                        accepted++;
+                    }
+                }
+                catch
+                {
+                }
+            }
+
+            result = total == 0 ? "NOT RUN: no saved account sessions." : "Saved sessions checked: " + total + ". Accepted by Roblox with matching account identity" + (requestTicket ? " and launch-ticket issuance" : "") + ": " + accepted + ". No usernames, passwords, session cookies, or launch tickets were written to this report. No games were launched.";
+        }
+        catch
+        {
+            result = "FAIL: saved sessions could not be read. Existing account data was preserved.";
+        }
+
+        File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, requestTicket ? "ticket-test-results.txt" : "account-test-results.txt"), result);
+        return total > 0 && accepted == total ? 0 : 1;
+    }
+}
+
+public static class BrowserPlayTest
 {
     public static int Run()
+    {
+        string folder = Path.Combine(Path.GetTempPath(), "RobloxAltsWindows-play-test-" + Guid.NewGuid().ToString("N"));
+        string result = "FAIL: play-button test did not finish";
+        int code = 1;
+        var streams = new List<MemoryStream>();
+        using (var form = new QuietTestForm
+        {
+            ShowInTaskbar = false,
+            StartPosition = FormStartPosition.Manual,
+            Location = new Point(-4000, -4000),
+            Size = new Size(900, 700)
+        }
+
+        )
+        using (var browser = new WebView2
+        {
+            Dock = DockStyle.Fill
+        }
+
+        )
+        using (var timer = new System.Windows.Forms.Timer
+        {
+            Interval = 20000
+        }
+
+        )
+        {
+            form.Controls.Add(browser);
+            timer.Tick += delegate
+            {
+                result = "FAIL: isolated browser play-button test timed out";
+                form.Close();
+            };
+            form.Shown += async delegate
+            {
+                timer.Start();
+                try
+                {
+                    const string url = "https://www.roblox.com/games/123/LocalTest";
+                    var environment = await CoreWebView2Environment.CreateAsync(null, folder);
+                    await browser.EnsureCoreWebView2Async(environment);
+                    Login.Configure(browser.CoreWebView2);
+                    browser.CoreWebView2.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
+                    browser.CoreWebView2.WebResourceRequested += delegate (object sender, CoreWebView2WebResourceRequestedEventArgs e)
+                    {
+                        bool document = e.Request.Uri == url;
+                        string html = document ? "<!doctype html><html><body style='margin:0'><button class='game-play-button' style='margin:20px;width:200px;height:70px'>Play</button><script>window.siteFallbackCalls=0;document.querySelector('button').addEventListener('click',function(){window.siteFallbackCalls++;});</script></body></html>" : "";
+                        var stream = new MemoryStream(Encoding.UTF8.GetBytes(html));
+                        streams.Add(stream);
+                        e.Response = environment.CreateWebResourceResponse(stream, document ? 200 : 404, document ? "OK" : "Not Found", "Content-Type: text/html; charset=utf-8");
+                    };
+                    var requested = new TaskCompletionSource<long>();
+                    await BrowserPlayBridge.Install(browser.CoreWebView2, place => requested.TrySetResult(place));
+                    bool handled = false;
+                    browser.NavigationCompleted += async delegate (object sender, CoreWebView2NavigationCompletedEventArgs e)
+                    {
+                        if (handled)
+                            return;
+                        handled = true;
+                        try
+                        {
+                            if (!e.IsSuccess)
+                                throw new InvalidOperationException();
+                            await browser.CoreWebView2.CallDevToolsProtocolMethodAsync("Input.dispatchMouseEvent", "{\"type\":\"mousePressed\",\"x\":50,\"y\":50,\"button\":\"left\",\"buttons\":1,\"clickCount\":1}");
+                            await browser.CoreWebView2.CallDevToolsProtocolMethodAsync("Input.dispatchMouseEvent", "{\"type\":\"mouseReleased\",\"x\":50,\"y\":50,\"button\":\"left\",\"buttons\":0,\"clickCount\":1}");
+                            if (await Task.WhenAny(requested.Task, Task.Delay(3000)) != requested.Task || requested.Task.Result != 123)
+                                throw new InvalidOperationException();
+                            string fallback = await browser.CoreWebView2.ExecuteScriptAsync("window.siteFallbackCalls");
+                            if (fallback != "0")
+                                throw new InvalidOperationException();
+                            result = "PASS: a trusted Play click was routed to the host for the matching game and the page's fallback handler did not run. Used a synthetic local response, no saved account, no game process, and no real network response.";
+                            code = 0;
+                        }
+                        catch
+                        {
+                            result = "FAIL: play interception or fallback suppression did not pass";
+                        }
+
+                        if (!form.IsDisposed)
+                            form.Close();
+                    };
+                    browser.Source = new Uri(url);
+                }
+                catch (Exception ex)
+                {
+                    result = "FAIL: isolated play-button test initialization: " + ex.GetType().Name;
+                    if (!form.IsDisposed)
+                        form.Close();
+                }
+            };
+            Application.Run(form);
+            timer.Stop();
+        }
+
+        foreach (var stream in streams)
+            stream.Dispose();
+        for (int attempt = 0; attempt < 10; attempt++)
+        {
+            try
+            {
+                if (Directory.Exists(folder))
+                    Directory.Delete(folder, true);
+                break;
+            }
+            catch
+            {
+                Thread.Sleep(200);
+            }
+        }
+
+        File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "browser-play-test-results.txt"), result);
+        return code;
+    }
+}
+
+public static class BrowserTest
+{
+    public static int Run(bool useSavedAccount = false)
     {
         string folder = Path.Combine(Path.GetTempPath(), "RobloxAltsWindows-browser-" + Guid.NewGuid().ToString("N"));
         string result = "FAIL: browser test did not complete";
         int code = 1;
-        using (var form = new Form
+        using (var form = new QuietTestForm
         {
             ShowInTaskbar = false,
             StartPosition = FormStartPosition.Manual,
@@ -1823,21 +5013,51 @@ public static class BrowserTest
                 timer.Start();
                 try
                 {
+                    Account saved = useSavedAccount ? Store.Load().FirstOrDefault() : null;
+                    if (useSavedAccount && saved == null)
+                        throw new InvalidOperationException("No saved account");
                     var environment = await CoreWebView2Environment.CreateAsync(null, folder);
                     await browser.EnsureCoreWebView2Async(environment);
                     Login.Configure(browser.CoreWebView2);
-                    browser.NavigationCompleted += (sender, args) =>
+                    if (saved != null)
+                        AccountBrowser.SetSession(browser.CoreWebView2, saved);
+                    bool handled = false;
+                    browser.NavigationCompleted += async (sender, args) =>
                     {
-                        if (args.IsSuccess && Login.Allowed(browser.Source.AbsoluteUri) && browser.Source.Host.EndsWith("roblox.com"))
+                        if (handled)
+                            return;
+                        handled = true;
+                        try
                         {
-                            result = "PASS: WebView2 runtime initialized and Roblox HTTPS sign-in page completed navigation. No account credentials were supplied.";
-                            code = 0;
+                            if (args.IsSuccess && args.HttpStatusCode >= 200 && args.HttpStatusCode < 400 && Login.Allowed(browser.Source.AbsoluteUri) && browser.Source.Host.EndsWith("roblox.com"))
+                            {
+                                if (saved != null)
+                                {
+                                    var cookies = await browser.CoreWebView2.CookieManager.GetCookiesAsync("https://www.roblox.com/");
+                                    var cookie = cookies.FirstOrDefault(c => c.Name == ".ROBLOSECURITY");
+                                    if (cookie == null || !browser.Source.AbsolutePath.Equals("/home", StringComparison.OrdinalIgnoreCase))
+                                        throw new InvalidOperationException("Home session unavailable");
+                                    var identified = await Api.Identify(cookie.Value);
+                                    if (identified.Id != saved.Id)
+                                        throw new InvalidOperationException("Unexpected account identity");
+                                    result = "PASS: saved account opened Roblox home in a separate WebView2 profile and its session identity matched. No usernames or session cookies were written to this report. No game was launched.";
+                                }
+                                else
+                                    result = "PASS: WebView2 runtime initialized and Roblox HTTPS sign-in page completed navigation. No account credentials were supplied.";
+                                code = 0;
+                            }
+                            else
+                                result = "FAIL: Roblox page navigation error: " + args.WebErrorStatus + ", HTTP " + args.HttpStatusCode;
                         }
-                        else
-                            result = "FAIL: sign-in navigation error: " + args.WebErrorStatus;
-                        form.Close();
+                        catch (Exception ex)
+                        {
+                            result = "FAIL: browser session check: " + ex.GetType().Name;
+                        }
+
+                        if (!form.IsDisposed)
+                            form.Close();
                     };
-                    browser.Source = new Uri("https://www.roblox.com/login");
+                    browser.Source = new Uri(saved == null ? "https://www.roblox.com/login" : "https://www.roblox.com/home");
                 }
                 catch (Exception ex)
                 {
@@ -1863,7 +5083,7 @@ public static class BrowserTest
             }
         }
 
-        File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "browser-test-results.txt"), result);
+        File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, useSavedAccount ? "account-browser-test-results.txt" : "browser-test-results.txt"), result);
         return code;
     }
 }
