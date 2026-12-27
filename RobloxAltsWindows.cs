@@ -1657,7 +1657,8 @@ public class ClickerOverlay : Form
             return;
         }
 
-        if (client.Right < 280 || client.Bottom < 130)
+        // Keep small standalone game clients playable after Keep layout, too.
+        if (client.Right < 420 || client.Bottom < 260)
         {
             Hide();
             return;
@@ -2410,7 +2411,8 @@ public class MainForm : Form
             Activate();
         });
         interactiveLayout.Show();
-        SetStatus("Actual game windows arranged. Play directly in them. The floating toolbar can restore their previous positions.");
+        UpdateOverlays();
+        SetStatus("Choose a game and Play small to give it mouse and keyboard focus in the grid.");
         WindowState = FormWindowState.Minimized;
     }
 
@@ -2635,7 +2637,12 @@ public class MainForm : Form
                 overlays.Add(account, overlay);
             }
 
-            overlay.FollowWindow();
+            // An always-on-top panel can intercept much of a tiny game's client area.
+            if (interactiveLayout != null && !interactiveLayout.IsDisposed &&
+                interactiveLayout.ContainsGame(Native.Window(account)))
+                overlay.Hide();
+            else
+                overlay.FollowWindow();
         }
         overlayTimer.Interval = overlays.Values.Any(o => o.Visible) ? 250 : 1000;
     }
@@ -4697,6 +4704,25 @@ public static class Tests
                     sources = sources.Take(2).ToArray();
                     layout.RefreshLayout();
                 }
+                IntPtr activated = IntPtr.Zero;
+                layout.ActivateGame = h => { activated = h; return true; };
+                int beforePlay = pauses;
+                Rectangle one = first.Bounds, two = second.Bounds;
+                var toolbar = layout.Controls.OfType<FlowLayoutPanel>().Single();
+                Check(toolbar.Controls.Cast<Control>().All(c => toolbar.ClientRectangle.Contains(c.Bounds)),
+                    "all game toolbar controls fit");
+                toolbar.Controls.OfType<ComboBox>().Single().SelectedIndex = 1;
+                toolbar.Controls.OfType<Button>().Single(b => b.Text == "Play small").PerformClick();
+                Check(activated == second.Handle && pauses > beforePlay && layout.FocusedWindow == IntPtr.Zero &&
+                    layout.ContainsGame(second.Handle) && !layout.ContainsGame(layout.Handle) &&
+                    first.Bounds == one && second.Bounds == two && !Native.IsIconic(first.Handle) &&
+                    first.Down == 0 && second.Down == 0, "Play small activates in place without a synthetic click or overlay");
+                var target = new Point(second.ClientSize.Width - 12, second.ClientSize.Height - 12);
+                Native.Click(second.Handle, target.X, target.Y, 0, false);
+                Application.DoEvents();
+                Check(second.Down == 1 && second.Up == 1 && second.LastDown == target && first.Down == 0,
+                    "bottom-right tiny client coordinates reach only the selected native window");
+                second.Down = second.Up = 0;
                 layout.tiny.Checked = false;
                 Until(() => first.Width > 400 || first.Height > 260, "normal grid restores compact dimensions");
                 Rectangle small = first.Bounds;
@@ -4714,6 +4740,9 @@ public static class Tests
                 Check(idle.IsMinimizedBackground(first.Handle) && !idle.IsMinimizedBackground(second.Handle) &&
                     !idle.IsMinimizedBackground(IntPtr.Zero) && !idle.TrimMinimized(first.Handle),
                     "trim excludes focus, no-focus and non-Roblox processes");
+                layout.PlaySmall(second.Handle);
+                Until(() => !Native.IsIconic(second.Handle) && !Native.IsIconic(first.Handle) &&
+                    first.Bounds == small && layout.FocusedWindow == IntPtr.Zero, "Play small exits enlarged focus and restores both windows");
                 layout.FocusWindow(second.Handle);
                 Until(() => Native.IsIconic(first.Handle) && !Native.IsIconic(second.Handle), "switching restores the new focus");
                 layout.BackToSmall();
@@ -4729,7 +4758,7 @@ public static class Tests
                 Check(!first.IsDisposed && !second.IsDisposed, "closing focus/layout never closes game windows");
             }
         }
-        results.Add("PASS: tiny grid and compact windows, minimized trim exclusions, direct interaction; Focus enlarges only the selected window; Back restores compact positions; removed focus and toolbar closure restore windows; clickers pause before moves");
+        results.Add("PASS: Play small in-place activation adapter and edge input, tiny grid and compact windows, minimized trim exclusions, direct interaction; Focus enlarges only the selected window; Back restores compact positions; removed focus and toolbar closure restore windows; clickers pause before moves");
     }
 
     static void VerifyNonBlockingLayout(List<string> results)
@@ -4824,6 +4853,7 @@ public class BusyWindowProbe : QuietTestForm
 public class ClickProbe : QuietTestForm
 {
     public int Down, Up, RightDown, RightUp;
+    public Point LastDown;
     public ClickProbe()
     {
         ClientSize = new Size(100, 100);
@@ -4832,7 +4862,10 @@ public class ClickProbe : QuietTestForm
     protected override void WndProc(ref Message m)
     {
         if (m.Msg == 0x201 || m.Msg == 0x203)
+        {
             Down++;
+            LastDown = new Point(unchecked((int)m.LParam.ToInt64()));
+        }
         if (m.Msg == 0x202)
             Up++;
         if (m.Msg == 0x204 || m.Msg == 0x206)
@@ -4983,7 +5016,7 @@ public class InteractiveLayoutForm : Form
     int sizeChecks;
     bool sizeMismatch;
     internal CheckBox tiny = new CheckBox { Checked = true, Text = "Tiny grid", Width = 92, Height = 31 };
-    DateTime showTrimResultUntil;
+    DateTime showLayoutMessageUntil;
     bool trimming;
     internal CheckBox minimizeOthers = new CheckBox { Checked = true, Text = "Minimize others on Focus", Width = 196, Height = 31 };
     IntPtr focused;
@@ -5035,14 +5068,19 @@ public class InteractiveLayoutForm : Form
             buttons.Controls.Add(button);
         };
         buttons.Controls.Add(choice);
-        add("Focus", 75, () =>
+        add("Play small", 98, () =>
+        {
+            if (choice.SelectedIndex >= 0 && choice.SelectedIndex < choices.Length)
+                PlaySmall(choices[choice.SelectedIndex].Window);
+        });
+        add("Focus", 68, () =>
         {
             if (choice.SelectedIndex >= 0 && choice.SelectedIndex < choices.Length)
                 FocusWindow(choices[choice.SelectedIndex].Window);
         });
-        add("Back to small", 115, BackToSmall);
-        add("Restore && close", 130, () => Close());
-        add("Keep layout", 110, () =>
+        add("Back to small", 108, BackToSmall);
+        add("Restore && close", 124, () => Close());
+        add("Keep layout", 101, () =>
         {
             keep = true;
             Close();
@@ -5099,7 +5137,7 @@ public class InteractiveLayoutForm : Form
         if (targets.Length == 0)
         {
             information.Text = "Enable Minimize others on Focus, then focus one game and wait for the others to minimize.";
-            showTrimResultUntil = DateTime.UtcNow.AddSeconds(6);
+            showLayoutMessageUntil = DateTime.UtcNow.AddSeconds(6);
             return;
         }
         if (MessageBox.Show(this, "Ask Windows to trim resident RAM once for minimized Roblox games in this layout?\n\nRAM can refill and games may stutter when restored. This does not reduce committed memory.",
@@ -5117,7 +5155,7 @@ public class InteractiveLayoutForm : Form
             }
             if (IsDisposed || Disposing) return;
             information.Text = "Windows accepted " + count + " of " + targets.Length + " trim requests. RAM can refill. Commit is unchanged.";
-            showTrimResultUntil = DateTime.UtcNow.AddSeconds(8);
+            showLayoutMessageUntil = DateTime.UtcNow.AddSeconds(8);
         }
         finally { trimming = false; }
     }
@@ -5130,9 +5168,9 @@ public class InteractiveLayoutForm : Form
         var windows = sources.Select(s => s.Window).ToArray();
         Rectangle screen = Screen.FromControl(this).WorkingArea;
         Rectangle area = new Rectangle(screen.Left + 4, screen.Top + Height + 12, Math.Max(1, screen.Width - 8), Math.Max(1, screen.Height - Height - 16));
-        if (DateTime.UtcNow >= showTrimResultUntil)
+        if (DateTime.UtcNow >= showLayoutMessageUntil)
             information.Text = sizeMismatch ? "A game did not fit. Use Back to small to retry, or Show checked for fewer windows." :
-                focused == IntPtr.Zero ? windows.Length + " real game windows · Play directly · Select a game and Focus to enlarge it" : "Focused game · Play directly · Back to small returns to the compact layout";
+                focused == IntPtr.Zero ? windows.Length + " games · Play small activates the selected game in place · Focus enlarges it" : "Focused game · Play directly · Back to small returns to the compact layout";
         if (!choices.Select(s => s.Window).SequenceEqual(windows))
         {
             IntPtr selected = choice.SelectedIndex >= 0 && choice.SelectedIndex < choices.Length ? choices[choice.SelectedIndex].Window : IntPtr.Zero;
@@ -5211,6 +5249,37 @@ public class InteractiveLayoutForm : Form
 
     internal IntPtr FocusedWindow { get { return focused; } }
 
+    internal bool ContainsGame(IntPtr window)
+    {
+        return window != IntPtr.Zero && current.Contains(window);
+    }
+
+    internal Func<IntPtr, bool> ActivateGame = Native.SetForegroundWindow;
+
+    internal void PlaySmall(IntPtr window)
+    {
+        // Let Roblox receive physical input directly. Never synthesize a focus click.
+        pauseClicks();
+        RefreshLayout();
+        WindowLayoutState state;
+        if (!saved.TryGetValue(window, out state) || !state.IsCurrent()) return;
+        if (focused != IntPtr.Zero || current.Any(h => Native.IsIconic(h) || Native.IsZoomed(h)))
+        {
+            focused = IntPtr.Zero;
+            previousArea = Rectangle.Empty;
+            RefreshLayout();
+        }
+        int index = Array.FindIndex(choices, s => s.Window == window);
+        if (index < 0) return;
+        choice.SelectedIndex = index;
+        bool activated = state.IsCurrent() && ActivateGame(window) &&
+            (DiagnosticMode || Native.GetForegroundWindow() == window);
+        information.Text = activated
+            ? "Playing small · Clickers stopped · Use the mouse and keyboard directly in " + choices[index].Name
+            : "Windows did not switch focus. Click the game's title bar once, then play inside it.";
+        showLayoutMessageUntil = DateTime.UtcNow.AddSeconds(5);
+    }
+
     internal void FocusWindow(IntPtr window)
     {
         pauseClicks();
@@ -5218,6 +5287,7 @@ public class InteractiveLayoutForm : Form
         WindowLayoutState state;
         if (!saved.TryGetValue(window, out state) || !state.IsCurrent()) return;
         focused = window;
+        showLayoutMessageUntil = DateTime.MinValue;
         int index = Array.FindIndex(choices, s => s.Window == window);
         if (index >= 0) choice.SelectedIndex = index;
         previousArea = Rectangle.Empty;
@@ -5228,6 +5298,7 @@ public class InteractiveLayoutForm : Form
     internal void BackToSmall()
     {
         pauseClicks();
+        showLayoutMessageUntil = DateTime.MinValue;
         focused = IntPtr.Zero;
         previousArea = Rectangle.Empty;
         RefreshLayout();

@@ -48,6 +48,10 @@ Double-click **RobloxAltsWindows.exe**. Keep the three supplied DLL files beside
 
 ## Small windows, focus, and existing games
 
+For direct control in the grid, select a game in the toolbar and press **Play small**. This stops all clickers, exits enlarged Focus if needed, and asks Windows to activate the selected game without clicking inside it. The other windows remain available. If Windows declines, click the game?s title bar once. Use **Focus** only when you want a larger view.
+
+The floating clicker panel stays hidden for games in the layout and for standalone clients smaller than 420 wide or 260 high. Use **Open launcher** and the **Clicker** page for settings. If a game has trouble with short presses at the 10 FPS target, try disabling the light preset for that account on its next launch.
+
 - Click an account's checkbox, or press Space while it is selected, to include/exclude it from checked-only actions. A single name click selects that account for editing without stealing focus or stopping other clickers. Double-click a running account, or use **Focus**, for manual play.
 - **Small windows** arranges all visible Roblox Player windows in the current Windows session, including unlinked windows. **Show checked** limits the layout to checked linked accounts. These are the real native game windows: keyboard, mouse, and the game's own controls work directly. The normal interface does not open a preview viewer or opaque full-screen background. **Tiny grid** defaults to 400 x 260 outer pixels. Uncheck it for 680 x 420. The toolbar checks the resulting window sizes twice and retries once if a game expands beyond its slot. If a game still refuses the size, use **Back to small** to retry or **Show checked** for fewer windows.
 - Select an account and click **Focus** to enlarge that game's actual window while the others minimize by default. Uncheck **Minimize others on Focus** to keep the other games visible. The floating **Game layout** toolbar also has an account/window picker and **Focus**. **Back to small** restores the compact arrangement. Both actions stop clickers before resizing; pick new click positions before restarting automation.

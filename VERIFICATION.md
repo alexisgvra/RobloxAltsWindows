@@ -106,3 +106,5 @@ After the user closed the launcher, the app-folder executable was rebuilt with a
 The lightest preset checks cover existing and new account defaults, saved opt-outs, older 15 FPS recovery data, tiny window sizing, and exclusions for manual trimming. No live Roblox process was trimmed or restarted. Actual FPS, RAM savings and click acceptance remain unmeasured.
 
 Tiny grid regression checks use three local windows with an 816 x 638 minimum. All three fit without overlap, including after a simulated size reset. A separate manual check briefly resized one running Roblox window to 400 x 260 and restored its exact original bounds. It remained responsive. No game input was sent. Three live clients together were not tested.
+
+Play small tests exercise the toolbar with a focus adapter, verify no synthetic activation click, confirm grid bounds and restoration from Focus, and deliver a targeted mouse message near a local test window?s bottom-right corner. This does not establish live Roblox input acceptance.
