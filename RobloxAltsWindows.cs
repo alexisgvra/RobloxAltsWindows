@@ -22,6 +22,7 @@ using Microsoft.Web.WebView2.WinForms;
 
 public static class Twilight
 {
+    internal static readonly Icon AppIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
     public static readonly Color Background = Color.FromArgb(13, 10, 22);
     public static readonly Color Surface = Color.FromArgb(24, 18, 36);
     public static readonly Color Input = Color.FromArgb(17, 12, 28);
@@ -60,7 +61,10 @@ public static class Twilight
         control.BackColor = Surface;
         control.ForeColor = Text;
         if (control is Form)
+        {
             control.BackColor = Background;
+            ((Form)control).Icon = AppIcon;
+        }
         var label = control as Label;
         if (label != null)
         {
@@ -4016,6 +4020,7 @@ public static class Tests
             using (var f = new MainForm())
             {
                 Check(f.Text.StartsWith("RobloxAltsWindows"), "UI smoke");
+                Check(Twilight.AppIcon != null && f.Icon == Twilight.AppIcon, "manager uses the embedded application icon");
                 f.ShowInTaskbar = false;
                 f.DiagnosticMode = true;
                 f.StartPosition = FormStartPosition.Manual;
@@ -5395,6 +5400,7 @@ public class OverviewForm : Form
     public OverviewForm(Func<PreviewSource[]> getSources)
     {
         provider = getSources;
+        Icon = Twilight.AppIcon;
         Text = "Preview only — click a tile to switch to its game";
         FormBorderStyle = FormBorderStyle.Sizable;
         StartPosition = FormStartPosition.Manual;
