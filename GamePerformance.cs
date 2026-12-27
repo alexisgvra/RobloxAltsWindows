@@ -201,6 +201,17 @@ public static class GameMemoryBudget
         return cost > long.MaxValue - 2048 ? long.MaxValue : cost + 2048;
     }
 
+    public static string Describe(long ram, long commit, long largest)
+    {
+        if (ram <= 0 || commit <= 0) return "Memory low or unavailable. Wait before launching another game.";
+        long need = RequiredRamMB(largest);
+        string advice = CanLaunch(ram, commit, largest) ? "Memory check passed" :
+            "Free " + (ram < need ? (need - ram) + " MB RAM" : "") +
+            (ram < need && commit < need - 1024 ? " and " : "") +
+            (commit < need - 1024 ? (need - 1024 - commit) + " MB commit" : "");
+        return "Available  " + ram + " MB RAM  /  " + commit + " MB commit\n" + advice;
+    }
+
     public static bool CanLaunch(long availableRamMB, long availableCommitMB, long largestPrivateMB)
     {
         long cost = Math.Max(1400, Math.Max(0, largestPrivateMB));
@@ -289,6 +300,9 @@ public static class LightGameSettingsTests
             catch (InvalidOperationException) { rejected = true; }
             Check(rejected && File.ReadAllText(path) == invalid, "unsafe or ambiguous settings are rejected without overwriting the file");
         }
+        Check(GameMemoryBudget.Describe(3000, 2000, 2000).Contains("1048 MB RAM and 1024 MB commit") &&
+            GameMemoryBudget.Describe(6000, 2000, 2000).Contains("Free 1024 MB commit") &&
+            GameMemoryBudget.Describe(4048, 3024, 2000).Contains("passed"), "memory advice matches launch thresholds");
         Check(!GameMemoryBudget.CanLaunch(3000, 12000, 2000), "launch admission reserves RAM for the desktop");
         Check(!GameMemoryBudget.CanLaunch(10000, 2000, 2000), "launch admission also checks commit headroom");
         Check(GameMemoryBudget.CanLaunch(6000, 10000, 2500) && GameMemoryBudget.RequiredRamMB(2500) == 4548, "large private allocations are counted even when resident RAM was trimmed");

@@ -37,6 +37,13 @@ Double-click **RobloxAltsWindows.exe**. Keep the three supplied DLL files beside
 5. Select an account and open **Clicker** to configure its own interval, mouse button, click type, repeat count, client-relative position and delivery mode. Each account has separate settings. **Double** is the default; older accounts adopt it once, and a later explicit Single selection is retained. A repeat count of **0** keeps clicking until stopped; a double-click counts as one sequence. The minimum configured interval is 100 ms. Use **Pick in 3 seconds** over the selected game's target. Editing pauses only that account.
 6. Use **Start clicking** for the selected account, or configure several checked accounts and use **Start checked clickers**. Each game's attached panel also has **Start clicks** and **Settings**; expanded settings can extend beyond a small game window while staying on the monitor. Panels hide during clicking to avoid covering targets. **F8** or **STOP ALL** stops every account, including a pending held press. Clicking is off after restarting the app. Focus/Back deliberately pauses all clicks for manual play; merely selecting another account for editing does not.
 
+## Running more accounts
+
+1. Check the accounts you want and choose **Light mode for checked** on the Launch page. This saves the light preset for their next launch. Existing games keep their settings.
+2. Read **Available** on the Launch page. RAM measures physical memory available now. Commit shows how much more memory Windows can promise at its current limit. The second line reports the estimated shortfall for another game. Close unused apps and wait for the five-second refresh before retrying. Passing the check cannot guarantee performance.
+3. Leave **Low-memory mode** enabled and use **Launch checked**. The queue gives closing account browsers up to three extra seconds to release resources. If you keep a browser open, minimizing it requests WebView2 suspension until you restore it. The runtime can decline.
+4. For manual play, open **Small windows**, enable **Minimize others on Focus** in the toolbar and choose **Focus**. This can reduce background rendering depending on the game. **Back to small** brings the other games back. Clickers skip minimized targets.
+
 ## Small windows, focus, and existing games
 
 - Click an account's checkbox, or press Space while it is selected, to include/exclude it from checked-only actions. A single name click selects that account for editing without stealing focus or stopping other clickers. Double-click a running account, or use **Focus**, for manual play.

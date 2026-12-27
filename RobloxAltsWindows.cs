@@ -1121,7 +1121,7 @@ public class AccountBrowser : Form
         };
         Activated += delegate { SetMemoryTarget(false); };
         Deactivate += delegate { SetMemoryTarget(true); };
-        Resize += delegate { SetMemoryTarget(WindowState == FormWindowState.Minimized || !ContainsFocus); };
+        Resize += delegate { UpdateBrowserVisibility(); };
     }
 
     async Task InitializeBrowser()
@@ -1170,13 +1170,42 @@ public class AccountBrowser : Form
                 web.Source = new Uri(account.Place > 0 ? "https://www.roblox.com/games/" + account.Place + "/" : "https://www.roblox.com/home");
             if (browserClosed) return;
             play.Enabled = true;
-            SetMemoryTarget(!ContainsFocus);
+            UpdateBrowserVisibility();
         }
         catch
         {
             if (!browserClosed)
                 message.Text = "Could not open this account's browser. Check WebView2 and sign in to this account again.";
         }
+    }
+
+    bool suspendPending;
+    internal async void UpdateBrowserVisibility()
+    {
+        if (browserClosed || IsDisposed || web.IsDisposed) return;
+        bool minimized = WindowState == FormWindowState.Minimized;
+        SetMemoryTarget(minimized || !ContainsFocus);
+        try
+        {
+            var core = web.CoreWebView2;
+            if (core == null) return;
+            web.Visible = !minimized;
+            if (!minimized)
+            {
+                if (core.IsSuspended) core.Resume();
+                return;
+            }
+            if (suspendPending || core.IsSuspended) return;
+            suspendPending = true;
+            try
+            {
+                await core.TrySuspendAsync();
+                if (!browserClosed && !IsDisposed && WindowState != FormWindowState.Minimized && core.IsSuspended)
+                    core.Resume();
+            }
+            finally { suspendPending = false; }
+        }
+        catch { /* Suspension is optional and may race browser disposal. */ }
     }
 
     internal void SetMemoryTarget(bool inactive)
@@ -1655,6 +1684,8 @@ public class MainForm : Form
         Interval = 1000
     };
     CheckBox overlayEnabled = new CheckBox();
+    Label memoryInfo = new Label { Text = "Checking available memory...", Width = 700, Height = 48 };
+    DateTime nextMemoryRead;
     CheckBox lowMemory = new CheckBox { Text = "Low-memory mode: open account browsers one at a time", Checked = true, Width = 700 };
     CheckBox lightGame = new CheckBox { Text = "Light game preset: low graphics, 15 FPS target, small playable window (next launch)", Width = 700 };
     bool openingBrowsers;
@@ -1816,6 +1847,7 @@ public class MainForm : Form
         Controls.Add(content);
         content.BringToFront();
         content.Controls.Add(new Label { Text = "01  /  LAUNCH & REJOIN", Font = new Font("Segoe UI Semibold", 11), Width = 700, Height = 32 });
+        content.Controls.Add(memoryInfo);
         game.Width = 510;
         game.AccessibleName = "Roblox place ID or full game link";
         Row(content, new Label { Text = "Game link / place ID", Width = 180 }, game);
@@ -1846,6 +1878,7 @@ public class MainForm : Form
         {
             StopRelaunching();
         }, 165));
+        windowTools.Controls.Add(Btn("Light mode for checked", ApplyLightToChecked, 190));
         content.Controls.Add(windowTools);
         Row(content, lowMemory);
         Row(content, lightGame);
@@ -2275,6 +2308,7 @@ public class MainForm : Form
         clickPage.Visible = clicks;
         var page = clicks ? clickPage : launchPage;
         page.BringToFront();
+        if (!clicks && Visible && DateTime.UtcNow >= nextMemoryRead) RefreshMemoryInfo();
         page.AutoScrollPosition = Point.Empty;
         Twilight.FitPage(page);
         launchTab.BackColor = clicks ? Color.FromArgb(43, 29, 63) : Color.FromArgb(109, 48, 195);
@@ -2943,6 +2977,46 @@ public class MainForm : Form
         return account.Process != null && !SafeExited(account.Process);
     }
 
+    internal void ApplyLightToChecked()
+    {
+        if (batchBusy || resetting || closing) return;
+        var targets = accounts.Where(a => a.IncludeInOverview).ToArray();
+        if (targets.Length == 0) { SetStatus("Check accounts on the left first."); return; }
+        var changed = targets.Where(a => !a.LightGame).ToArray();
+        if (changed.Length != 0)
+        {
+            foreach (var a in changed) a.LightGame = true;
+            try { Store.Save(accounts); }
+            catch
+            {
+                foreach (var a in changed) a.LightGame = false;
+                SetStatus("Could not save light mode. Check disk space and permissions.");
+                return;
+            }
+            if (changed.Contains(Selected))
+            {
+                loading = true;
+                try { lightGame.Checked = true; }
+                finally { loading = false; }
+            }
+        }
+        SetStatus("Light mode enabled for " + targets.Length + " checked accounts on next launch. Running games stay unchanged.");
+    }
+
+    void RefreshMemoryInfo()
+    {
+        nextMemoryRead = DateTime.UtcNow.AddSeconds(5);
+        long largest = LargestClientPrivateMB(), ram = AvailableMemory(), commit = AvailableCommit();
+        bool enough = GameMemoryBudget.CanLaunch(ram, commit, largest);
+        string message = GameMemoryBudget.Describe(ram, commit, largest);
+        if (memoryInfo.Text == message) return;
+        int oldHeight = memoryInfo.Height;
+        memoryInfo.Text = message;
+        memoryInfo.ForeColor = enough ? Twilight.Lavender : Color.FromArgb(255, 191, 120);
+        int height = TextRenderer.MeasureText(message, memoryInfo.Font, new Size(Math.Max(80, memoryInfo.Width), 0), TextFormatFlags.WordBreak).Height + 8;
+        if (oldHeight != height) Twilight.FitPage(launchPage);
+    }
+
     long LargestClientPrivateMB()
     {
         long estimate = 1400;
@@ -2995,6 +3069,8 @@ public class MainForm : Form
         }
 
         batchBusy = true;
+        var releasing = browsers.Where(pair => lowMemory.Checked || targets.Contains(pair.Key))
+            .Select(pair => pair.Value).OfType<AccountBrowser>().ToArray();
         if (lowMemory.Checked)
             CloseAccountBrowsers();
         LaunchControls(false);
@@ -3026,6 +3102,12 @@ public class MainForm : Form
                 }
             }
 
+            // Give WebView2 time to release memory before checking launch headroom.
+            if (releasing.Length != 0)
+            {
+                SetStatus("Waiting for account browsers to release memory...");
+                await Task.WhenAny(Task.WhenAll(releasing.Select(b => b.ProfileCleanup)), Task.Delay(3000));
+            }
             await Task.Delay(Math.Min(300, BatchDelayMilliseconds));
             for (int index = 0; index < targets.Length; index++)
             {
@@ -3566,6 +3648,8 @@ public class MainForm : Form
             if ((now - lastUi).TotalMilliseconds > 500)
             {
                 lastUi = now;
+                if (now >= nextMemoryRead && WindowState != FormWindowState.Minimized && launchPage.Visible)
+                    RefreshMemoryInfo();
                 if (WindowState != FormWindowState.Minimized)
                     list.Invalidate();
                 var a = Selected;
@@ -4147,6 +4231,10 @@ public static class Tests
                 Check(web.CoreWebView2.MemoryUsageTargetLevel == CoreWebView2MemoryUsageTargetLevel.Low, "inactive browser requests lower memory");
                 browser.SetMemoryTarget(false);
                 Check(web.CoreWebView2.MemoryUsageTargetLevel == CoreWebView2MemoryUsageTargetLevel.Normal, "reactivated browser restores normal memory target");
+                browser.WindowState = FormWindowState.Minimized;
+                Until(() => web.CoreWebView2.IsSuspended, "minimized browser suspends");
+                browser.WindowState = FormWindowState.Normal;
+                Until(() => web.Visible && !web.CoreWebView2.IsSuspended, "restoring resumes WebView2");
                 browser.Close();
                 Finish(browser.ProfileCleanup, 30000);
                 Check(web.IsDisposed, "closing account browser disposes WebView2");
@@ -4163,7 +4251,7 @@ public static class Tests
                 Check(!configured && early.IsDisposed, "closing during initialization never configures or navigates a late browser");
             }
             Check(!Directory.Exists(Store.Root) || Directory.GetDirectories(Store.Root).Length == 0, "both temporary browser profiles were removed");
-            result = "PASS: actual WebView2 initializes with synthetic content and no saved accounts; low/normal memory targets apply; Close disposes WebView2 and removes its profile; closing during initialization safely cleans the late environment. No Roblox games were launched or closed.";
+            result = "PASS: actual WebView2 initializes with synthetic content and no saved accounts; memory targets and minimize/suspend/restore apply; Close disposes WebView2 and removes its profile; closing during initialization safely cleans the late environment. No Roblox games were launched or closed.";
             code = 0;
         }
         catch (Exception ex) { result = "FAIL: " + ex.Message; }
@@ -4385,6 +4473,12 @@ public static class Tests
                 }
             };
             form.accounts.AddRange(targets);
+            foreach (var a in targets) a.LightGame = false;
+            targets[0].IncludeInOverview = true;
+            targets[1].IncludeInOverview = false;
+            targets[2].IncludeInOverview = true;
+            form.ApplyLightToChecked();
+            Check(targets[0].LightGame && !targets[1].LightGame && targets[2].LightGame, "bulk light preset affects only checked accounts");
             form.PrepareLaunchOverride = () => Task.FromResult(true);
             form.AvailableMemory = form.AvailableCommit = () => long.MaxValue;
             form.BatchDelayMilliseconds = 0;
@@ -4571,8 +4665,12 @@ public static class Tests
                 Native.Click(first.Handle, 10, 10, 0, false);
                 Application.DoEvents();
                 Check(first.Down == 1 && second.Down == 0, "the focused native window remains directly interactive");
+                layout.minimizeOthers.Checked = true;
+                Until(() => Native.IsIconic(second.Handle) && !Native.IsIconic(first.Handle), "only background games minimize");
+                layout.FocusWindow(second.Handle);
+                Until(() => Native.IsIconic(first.Handle) && !Native.IsIconic(second.Handle), "switching restores the new focus");
                 layout.BackToSmall();
-                Until(() => first.Bounds == small, "Back restores the exact compact layout");
+                Until(() => !Native.IsIconic(second.Handle) && first.Bounds == small, "Back restores the exact compact layout");
                 Check(pauses >= 2 && layout.FocusedWindow == IntPtr.Zero, "Focus and Back pause clickers before moving windows");
                 layout.FocusWindow(second.Handle);
                 sources = sources.Take(1).ToArray();
@@ -4799,6 +4897,8 @@ public class InteractiveLayoutForm : Form
     IntPtr[] current = new IntPtr[0];
     Rectangle previousArea;
     bool keep;
+    int restoreRetries;
+    internal CheckBox minimizeOthers = new CheckBox { Text = "Minimize others on Focus", Width = 196, Height = 31 };
     IntPtr focused;
     ComboBox choice = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 170 };
     PreviewSource[] choices = new PreviewSource[0];
@@ -4862,6 +4962,11 @@ public class InteractiveLayoutForm : Form
         });
         add("Stop clicks (F8)", 125, stopClicks);
         add("Open launcher", 125, openLauncher);
+        buttons.Controls.Add(minimizeOthers);
+        minimizeOthers.CheckedChanged += delegate
+        {
+            if (focused != IntPtr.Zero) FocusWindow(focused);
+        };
         Controls.Add(buttons);
         Controls.Add(information);
         Twilight.Apply(this);
@@ -4916,8 +5021,11 @@ public class InteractiveLayoutForm : Form
             saved.Remove(closed);
         }
         if (focused != IntPtr.Zero && !windows.Contains(focused)) focused = IntPtr.Zero;
-        if (current.SequenceEqual(windows) && previousArea == area)
-            return;
+        bool changed = !current.SequenceEqual(windows) || previousArea != area;
+        if (!changed && restoreRetries == 0) return;
+        if (changed) restoreRetries = 10;
+        else restoreRetries--;
+        bool restoring = false;
         current = windows;
         previousArea = area;
         Rectangle[] grid = OverviewForm.Grid(windows.Length, area);
@@ -4932,8 +5040,17 @@ public class InteractiveLayoutForm : Form
                 saved.Add(windows[index], state);
             }
 
+            // Windows may apply an asynchronous restore after the first resize.
+            bool minimize = focused != IntPtr.Zero && windows[index] != focused && minimizeOthers.Checked;
+            if (!minimize && (Native.IsIconic(state.Window) || Native.IsZoomed(state.Window)))
+                restoring = true;
             if (windows[index] == focused)
                 state.MoveTo(area, true);
+            else if (minimize)
+            {
+                if (state.IsCurrent() && !Native.IsIconic(state.Window))
+                    Native.ShowWindowAsync(state.Window, 7); // SW_SHOWMINNOACTIVE
+            }
             else
             {
                 var cell = grid[index];
@@ -4941,6 +5058,8 @@ public class InteractiveLayoutForm : Form
                 state.MoveTo(new Rectangle(cell.Left + (cell.Width - width) / 2, cell.Top + (cell.Height - height) / 2, width, height));
             }
         }
+        if (!restoring) restoreRetries = 0;
+        refresh.Interval = restoreRetries > 0 ? 100 : 1000;
     }
 
     internal IntPtr FocusedWindow { get { return focused; } }
