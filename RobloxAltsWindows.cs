@@ -344,14 +344,23 @@ public class Account
     public long Place;
     public decimal Interval = 1000;
     public int X = 100, Y = 100, Repeat = 0, Button = 0;
-    public bool Double = false, Current = false, Foreground = false, Rejoin = false;
+    public bool Double = true, Current = false, Foreground = false, Rejoin = false;
+    public int ClickOptionsVersion;
     public bool IncludeInOverview = true, OverlayEnabled = true;
+    public bool LightGame = true;
+    public bool TakeTurns;
     public int LinkedProcessId;
     public long LinkedProcessStartedUtcTicks;
     [ScriptIgnore]
     public Process Process;
     [ScriptIgnore]
-    public bool Clicking, WantRun, Launching;
+    public bool GraphicsRestoredAfterExit;
+    [ScriptIgnore]
+    public int ClickRevision, SkippedClicks;
+    [ScriptIgnore]
+    public string DeliveryStatus = "Stopped";
+    [ScriptIgnore]
+    public bool Clicking, WantRun, Launching, PreparingRejoin;
     [ScriptIgnore]
     public int Count, Failures;
     [ScriptIgnore]
@@ -381,11 +390,22 @@ public static class Store
     public static List<Account> Load()
     {
         string p = Path.Combine(Root, "accounts.dat");
-        return File.Exists(p) ? Json.Deserialize<List<Account>>(Encoding.UTF8.GetString(Open(File.ReadAllBytes(p)))) : new List<Account>();
+        if (!File.Exists(p)) return new List<Account>();
+        var accounts = Json.Deserialize<List<Account>>(Encoding.UTF8.GetString(Open(File.ReadAllBytes(p))));
+        if (accounts == null) throw new InvalidDataException("Saved accounts could not be read.");
+        foreach (var account in accounts)
+            if (account.ClickOptionsVersion < 1)
+            {
+                account.Double = true;
+                account.ClickOptionsVersion = 1;
+            }
+        return accounts;
     }
 
     public static void Save(List<Account> accounts)
     {
+        foreach (var account in accounts)
+            if (account.ClickOptionsVersion < 1) account.ClickOptionsVersion = 1;
         Directory.CreateDirectory(Root);
         string p = Path.Combine(Root, "accounts.dat"), t = p + ".tmp";
         File.WriteAllBytes(t, Seal(Encoding.UTF8.GetBytes(Json.Serialize(accounts))));
@@ -398,6 +418,27 @@ public static class Store
 
 public static class Native
 {
+    [StructLayout(LayoutKind.Sequential)]
+    public struct MouseInput
+    {
+        public int X, Y;
+        public uint Data, Flags, Time;
+        public UIntPtr Extra;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    public struct MouseInputEvent
+    {
+        public uint Type;
+        public MouseInput Mouse;
+    }
+    [DllImport("user32.dll", SetLastError = true)]
+    static extern uint SendInput(uint count, MouseInputEvent[] events, int size);
+    [DllImport("user32.dll")]
+    public static extern short GetAsyncKeyState(int key);
+    public static bool SendMouseButton(uint flags)
+    {
+        return SendInput(1, new[] { new MouseInputEvent { Mouse = new MouseInput { Flags = flags } } }, Marshal.SizeOf(typeof(MouseInputEvent))) == 1;
+    }
     [DllImport("user32.dll")]
     public static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32.dll")]
@@ -441,7 +482,13 @@ public static class Native
     public static long AvailableMemoryMB()
     {
         var status = new MemoryStatus();
-        return GlobalMemoryStatusEx(status) ? (long)(status.AvailablePhysical / 1048576) : long.MaxValue;
+        return GlobalMemoryStatusEx(status) ? (long)(status.AvailablePhysical / 1048576) : 0;
+    }
+
+    public static long AvailableCommitMB()
+    {
+        var status = new MemoryStatus();
+        return GlobalMemoryStatusEx(status) ? (long)(status.AvailablePage / 1048576) : 0;
     }
 
     [DllImport("user32.dll")]
@@ -469,6 +516,8 @@ public static class Native
     [DllImport("user32.dll")]
     public static extern bool IsWindow(IntPtr window);
     [DllImport("user32.dll")]
+    public static extern bool IsHungAppWindow(IntPtr window);
+    [DllImport("user32.dll")]
     public static extern bool PostThreadMessage(uint threadId, uint message, IntPtr w, IntPtr l);
     [DllImport("kernel32.dll")]
     public static extern uint GetCurrentThreadId();
@@ -487,6 +536,8 @@ public static class Native
 
     [DllImport("user32.dll")]
     public static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll")]
+    public static extern bool IsZoomed(IntPtr h);
     [DllImport("user32.dll")]
     public static extern bool RegisterHotKey(IntPtr h, int id, uint mods, uint key);
     [DllImport("user32.dll")]
@@ -1310,10 +1361,10 @@ public class ClickerOverlay : Form
         DropDownStyle = ComboBoxStyle.DropDownList,
         Width = 100
     };
-    CheckBox foreground = new CheckBox
+    ComboBox delivery = new ComboBox
     {
-        Text = "Active game only (moves mouse)",
-        Width = 310
+        DropDownStyle = ComboBoxStyle.DropDownList,
+        Width = 300
     };
     CheckBox current = new CheckBox
     {
@@ -1383,7 +1434,8 @@ public class ClickerOverlay : Form
         kind.Items.AddRange(new object[] { "Single", "Double" });
         button.SelectedIndex = account.Button;
         kind.SelectedIndex = account.Double ? 1 : 0;
-        foreground.Checked = account.Foreground;
+        delivery.Items.AddRange(new object[] { "Background messages (may be ignored)", "Active game only (moves mouse)", "Take turns (switches focus + mouse)" });
+        delivery.SelectedIndex = account.TakeTurns ? 2 : account.Foreground ? 1 : 0;
         current.Checked = account.Current;
         AddRow(new Label { Text = "Interval: h / m / s / ms", Width = 300 });
         AddRow(hours, minutes, seconds, milliseconds);
@@ -1398,8 +1450,8 @@ public class ClickerOverlay : Form
         };
         AddRow(pick);
         AddRow(current);
-        AddRow(foreground);
-        AddRow(new Label { Text = "Editing pauses this account's clicks.\nF8 stops all clickers. Minimized games are skipped.", Width = 305, Height = 48 });
+        AddRow(delivery);
+        AddRow(new Label { Text = "Each account has its own settings. Editing pauses it. F8 stops all clickers. Panels hide while clicking so they cannot cover the target.", Width = 305, Height = 64 });
         Twilight.Apply(this);
         settings.Visible = false;
         start.Click += delegate
@@ -1441,7 +1493,7 @@ public class ClickerOverlay : Form
         {
             SaveValues();
         };
-        foreground.CheckedChanged += delegate
+        delivery.SelectedIndexChanged += delegate
         {
             SaveValues();
         };
@@ -1505,6 +1557,8 @@ public class ClickerOverlay : Form
         if (loading || IsDisposed)
             return;
         account.Clicking = false;
+        account.ClickRevision++;
+        account.DeliveryStatus = "Stopped: settings changed";
         account.Interval = hours.Value * 3600000 + minutes.Value * 60000 + seconds.Value * 1000 + milliseconds.Value;
         account.Button = button.SelectedIndex;
         account.Double = kind.SelectedIndex == 1;
@@ -1512,7 +1566,8 @@ public class ClickerOverlay : Form
         account.X = (int)xpos.Value;
         account.Y = (int)ypos.Value;
         account.Current = current.Checked;
-        account.Foreground = foreground.Checked;
+        account.Foreground = delivery.SelectedIndex == 1;
+        account.TakeTurns = delivery.SelectedIndex == 2;
         save();
     }
 
@@ -1534,6 +1589,11 @@ public class ClickerOverlay : Form
     {
         if (IsDisposed || picking)
             return;
+        if (account.Clicking)
+        {
+            Hide(); // Never cover a configured target with the clicker panel itself.
+            return;
+        }
         IntPtr window = Native.Window(account);
         Native.Rect client;
         if (window == IntPtr.Zero || Native.IsIconic(window) || !Native.GetClientRect(window, out client))
@@ -1555,19 +1615,16 @@ public class ClickerOverlay : Form
             return;
         }
 
-        if (expanded && (client.Right < 365 || client.Bottom < 460))
-        {
-            expanded = false;
-            ApplyExpansion();
-        }
-
-        int width = Math.Min(336, Math.Max(260, client.Right - 16));
+        int width = expanded ? 336 : Math.Min(336, Math.Max(260, client.Right - 16));
         if (ClientSize.Width != width)
             ClientSize = new Size(width, ClientSize.Height);
         Point point = new Point(Math.Max(8, client.Right - Width - 8), 8);
         Native.ClientToScreen(window, ref point);
+        Rectangle work = Screen.FromHandle(window).WorkingArea;
+        point.X = Math.Max(work.Left, Math.Min(point.X, work.Right - Width));
+        point.Y = Math.Max(work.Top, Math.Min(point.Y, work.Bottom - Height));
         Location = point;
-        state.Text = account.Interval < 100 ? "Set an interval of at least 100 ms" : (account.Clicking ? "CLICKING" : "Stopped") + "  ·  " + account.Count + " sequences  ·  " + account.Interval + " ms";
+        state.Text = account.Interval < 100 ? "Set an interval of at least 100 ms" : (account.Clicking ? "ON" : "Stopped") + " · " + account.Count + " sent · " + account.DeliveryStatus;
         start.Text = account.Clicking ? "Stop" : "Start clicks";
         start.Enabled = account.Clicking || account.Interval >= 100;
         start.BackColor = account.Clicking ? Color.FromArgb(91, 30, 74) : Color.FromArgb(109, 48, 195);
@@ -1599,6 +1656,7 @@ public class MainForm : Form
     };
     CheckBox overlayEnabled = new CheckBox();
     CheckBox lowMemory = new CheckBox { Text = "Low-memory mode: open account browsers one at a time", Checked = true, Width = 700 };
+    CheckBox lightGame = new CheckBox { Text = "Light game preset: low graphics, 15 FPS target, small playable window (next launch)", Width = 700 };
     bool openingBrowsers;
     int browserGeneration;
     TaskCompletionSource<bool> browserQueueCancelled;
@@ -1613,7 +1671,8 @@ public class MainForm : Form
     {
         DropDownStyle = ComboBoxStyle.DropDownList
     };
-    CheckBox current = new CheckBox(), foreground = new CheckBox();
+    CheckBox current = new CheckBox();
+    ComboBox clickMode = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 320 };
     Label clickStatus = new Label();
     System.Windows.Forms.Timer tick = new System.Windows.Forms.Timer();
     Mutex multi;
@@ -1622,10 +1681,17 @@ public class MainForm : Form
     bool batchBusy, resetting;
     internal Func<Task<bool>> PrepareLaunchOverride;
     internal Func<long> AvailableMemory = Native.AvailableMemoryMB;
+    internal Func<long> AvailableCommit = Native.AvailableCommitMB;
+    internal Func<Account, CancellationToken, Task<LightGameSettings>> PrepareGameSettings = (account, token) => LightGameSettings.Acquire(LightGameSettings.SettingsPath, Path.Combine(Store.Root, "light-game-settings.json"), account.LightGame, token);
+    internal AccountClickDelivery ClickDelivery = new AccountClickDelivery();
+    internal bool StopHotkeyReady;
+    internal Func<Account, IntPtr> ClickWindow = Native.Window;
+    CancellationTokenSource clickRequests = new CancellationTokenSource();
     internal Func<Account, Task<bool>> BatchLaunchOverride;
-    internal int BatchDelayMilliseconds = 1000;
+    internal int BatchDelayMilliseconds = 5000;
     bool busy, loading;
     bool closing;
+    bool graphicsRecoveryFailed;
     int launchGeneration;
     internal bool DiagnosticMode;
     protected override bool ShowWithoutActivation
@@ -1658,6 +1724,7 @@ public class MainForm : Form
 
     public MainForm()
     {
+        graphicsRecoveryFailed = !LightGameSettings.Recover(LightGameSettings.SettingsPath, Path.Combine(Store.Root, "light-game-settings.json"));
         Text = "RobloxAltsWindows — Roblox accounts & per-window clicker";
         Size = new Size(900, 700);
         MinimumSize = new Size(640, 480);
@@ -1771,10 +1838,6 @@ public class MainForm : Form
         }, 145));
         content.Controls.Add(launch);
         var windowTools = new FlowLayoutPanel { Width = 720, Height = 44 };
-        windowTools.Controls.Add(Btn("Preview only", delegate
-        {
-            ShowPreview(false);
-        }, 120));
         windowTools.Controls.Add(AsyncBtn("Link open window", async delegate
         {
             await LinkOpenWindow();
@@ -1785,6 +1848,7 @@ public class MainForm : Form
         }, 165));
         content.Controls.Add(windowTools);
         Row(content, lowMemory);
+        Row(content, lightGame);
         lowMemory.CheckedChanged += delegate
         {
             CloseAccountBrowsers();
@@ -1804,15 +1868,16 @@ public class MainForm : Form
         button.Items.AddRange(new object[] { "Left", "Right" });
         kind.Items.AddRange(new object[] { "Single", "Double" });
         button.SelectedIndex = 0;
-        kind.SelectedIndex = 0;
+        kind.SelectedIndex = 1;
         Row(content, new Label { Text = "Mouse button", Width = 140 }, button, new Label { Text = "Click type", Width = 95 }, kind);
         Row(content, new Label { Text = "Repeat count", Width = 140 }, repeat, new Label { Text = "0 = repeat until stopped", Width = 280 });
         current.Text = "Use current cursor position (only when inside this Roblox window)";
         current.Width = 690;
         Row(content, current);
-        foreground.Text = "Active game only — moves the mouse, never switches to a background game";
-        foreground.Width = 700;
-        Row(content, foreground);
+        clickMode.Items.AddRange(new object[] { "Background messages (may be ignored)", "Active game only (moves mouse)", "Take turns (switches focus + mouse)" });
+        clickMode.SelectedIndex = 0;
+        Row(content, new Label { Text = "Click delivery", Width = 140 }, clickMode);
+        Row(content, new Label { Text = "Take turns focuses each due account before clicking. F8 stops all. Panels hide while clicking. Focus/Back pauses clicks for manual play.", Width = 700, Height = 42 });
         overlayEnabled.Text = "Show this account's clicker panel over its Roblox window";
         overlayEnabled.Width = 700;
         Row(content, overlayEnabled);
@@ -1823,10 +1888,14 @@ public class MainForm : Form
         Row(content, Btn("Start clicking", delegate
         {
             StartClick();
-        }, 140), Btn("Stop selected", delegate
+        }, 140), Btn("Start checked clickers", StartCheckedClickers, 180), Btn("Stop selected", delegate
         {
             if (Selected != null)
+            {
                 Selected.Clicking = false;
+                Selected.ClickRevision++;
+                Selected.DeliveryStatus = "Stopped";
+            }
         }, 140), Btn("STOP ALL (F8)", delegate
         {
             StopClicks();
@@ -1883,10 +1952,7 @@ public class MainForm : Form
         }, 85);
         clickTab = Btn("Clicker", delegate
         {
-            if (Selected != null && Native.Window(Selected) != IntPtr.Zero)
-                ShowAccountOverlay(Selected);
-            else
-                ShowPage(true);
+            ShowPage(true);
         }, 90);
         tabs.Controls.Add(launchTab);
         tabs.Controls.Add(clickTab);
@@ -1894,10 +1960,12 @@ public class MainForm : Form
         {
             ShowAll(true);
         }, 105));
-        tabs.Controls.Add(Btn("Show all", delegate
+        tabs.Controls.Add(Btn("Small windows", delegate
         {
             ShowAll(false);
-        }, 90));
+        }, 125));
+        tabs.Controls.Add(Btn("Focus", FocusSelectedGame, 90));
+        tabs.Controls.Add(Btn("Back to small", BackToSmallWindows, 120));
         var pages = new Panel
         {
             Dock = DockStyle.Fill,
@@ -1972,7 +2040,7 @@ public class MainForm : Form
             using (var font = new Font("Segoe UI Semibold", 10))
                 TextRenderer.DrawText(e.Graphics, account == null ? "" : account.Name, font, new Rectangle(e.Bounds.Left + 33, e.Bounds.Top + 7, e.Bounds.Width - 38, 25), Twilight.Text, TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
             using (var font = new Font("Segoe UI", 8))
-                TextRenderer.DrawText(e.Graphics, account != null && Native.Window(account) != IntPtr.Zero ? "RUNNING · click to show" : account != null && account.LaunchStatus != "Saved" ? account.LaunchStatus : "SAVED · ready to launch", font, new Rectangle(e.Bounds.Left + 33, e.Bounds.Top + 33, e.Bounds.Width - 38, 20), Twilight.Lavender, TextFormatFlags.EndEllipsis);
+                TextRenderer.DrawText(e.Graphics, account != null && Native.Window(account) != IntPtr.Zero ? "RUNNING · select to edit" : account != null && account.LaunchStatus != "Saved" ? account.LaunchStatus : "SAVED · ready to launch", font, new Rectangle(e.Bounds.Left + 33, e.Bounds.Top + 33, e.Bounds.Width - 38, 20), Twilight.Lavender, TextFormatFlags.EndEllipsis);
         };
         list.SelectedIndexChanged += delegate
         {
@@ -1990,9 +2058,12 @@ public class MainForm : Form
                     SaveAccountSettings(account);
                     list.Invalidate();
                 }
-                else
-                    FocusAccount(account);
             }
+        };
+        list.MouseDoubleClick += delegate (object sender, MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Left && e.X >= 31 && list.IndexFromPoint(e.Location) >= 0)
+                FocusSelectedGame();
         };
         list.KeyDown += delegate (object sender, KeyEventArgs e)
         {
@@ -2019,8 +2090,9 @@ public class MainForm : Form
             button,
             kind,
             current,
-            foreground,
-            overlayEnabled
+            clickMode,
+            overlayEnabled,
+            lightGame
         }
 
         )
@@ -2071,11 +2143,14 @@ public class MainForm : Form
         Shown += delegate
         {
             Twilight.DarkTitleBar(this);
-            if (!Native.RegisterHotKey(Handle, 1, 0x4000, 0x77))
+            StopHotkeyReady = Native.RegisterHotKey(Handle, 1, 0x4000, 0x77);
+            if (!StopHotkeyReady)
                 SetStatus("F8 is already in use by another app. Use STOP ALL here.");
             else
                 SetStatus(Selected == null ? "Ready. Add an account to begin. F8 stops all clicks." : "Your account is saved. Choose a game under Launch & rejoin, then click Launch selected.");
             UpdateAccountSummary();
+            if (graphicsRecoveryFailed)
+                SetStatus("Previous light-preset preferences could not be restored. Recovery data was preserved; check your Roblox graphics settings before launching.");
         };
         FormClosing += delegate (object sender, FormClosingEventArgs e)
         {
@@ -2098,6 +2173,7 @@ public class MainForm : Form
                     a.WantRun = false;
                 StopClicks();
                 tick.Stop();
+                LightGameSettings.Recover(LightGameSettings.SettingsPath, Path.Combine(Store.Root, "light-game-settings.json"));
                 Native.UnregisterHotKey(Handle, 1);
                 if (multi != null)
                     multi.Dispose();
@@ -2211,7 +2287,7 @@ public class MainForm : Form
     {
         var account = Selected;
         bool running = account != null && Native.Window(account) != IntPtr.Zero;
-        string summary = account == null ? "No account selected\nAdd an account on the left to begin." : account.Name + (running ? "  ·  Game running\nClick its name to show the game window." : "  ·  Sign-in saved\nChoose a game, then click Launch selected.");
+        string summary = account == null ? "No account selected\nAdd an account on the left to begin." : account.Name + (running ? "  ·  Game running\nClicker edits this account. Focus enlarges its game." : "  ·  Sign-in saved\nChoose a game, then click Launch selected.");
         if (account != null && !running && account.LaunchStatus != "Saved")
             summary = account.Name + " · " + account.LaunchStatus + "\nSee the launch results below; Reset session clears runtime blockers.";
         if (accountSummary.Text != summary)
@@ -2233,6 +2309,27 @@ public class MainForm : Form
             Native.ShowWindowAsync(window, 9);
         if (!Native.SetForegroundWindow(window))
             SetStatus("Windows did not switch focus. Select the Roblox window from the taskbar.");
+    }
+
+    void FocusSelectedGame()
+    {
+        StopClicks();
+        if (Selected == null || Native.Window(Selected) == IntPtr.Zero)
+        {
+            SetStatus("Select a running or linked account first.");
+            return;
+        }
+        var selected = Selected;
+        if (interactiveLayout == null || interactiveLayout.IsDisposed) ShowAll(false);
+        if (interactiveLayout != null && !interactiveLayout.IsDisposed)
+            interactiveLayout.FocusWindow(Native.Window(selected));
+    }
+
+    void BackToSmallWindows()
+    {
+        StopClicks();
+        if (interactiveLayout == null || interactiveLayout.IsDisposed) ShowAll(false);
+        else interactiveLayout.BackToSmall();
     }
 
     void ShowAll(bool checkedOnly = false)
@@ -2428,6 +2525,8 @@ public class MainForm : Form
         if (account.Clicking)
         {
             account.Clicking = false;
+            account.ClickRevision++;
+            account.DeliveryStatus = "Stopped";
             return;
         }
 
@@ -2443,10 +2542,7 @@ public class MainForm : Form
             return;
         }
 
-        account.Count = 0;
-        account.NextClick = DateTime.UtcNow;
-        account.Clicking = true;
-        tick.Interval = 50;
+        BeginAccountClicks(account);
     }
 
     void ShowAccountOverlay(Account account)
@@ -2537,7 +2633,7 @@ public class MainForm : Form
                         cancellation.ThrowIfCancellationRequested();
                         if (closing || generation != browserGeneration || !accounts.Contains(a))
                             throw new OperationCanceledException();
-                        if (AvailableMemory() < RequiredMemoryMB())
+                        if (!HasLaunchHeadroom())
                             throw new InvalidOperationException("Not enough free memory to start another game. Close unused apps and retry.");
                         await Launch(a, true, cancellation);
                     });
@@ -2619,8 +2715,9 @@ public class MainForm : Form
             button.SelectedIndex = a.Button;
             kind.SelectedIndex = a.Double ? 1 : 0;
             current.Checked = a.Current;
-            foreground.Checked = a.Foreground;
+            clickMode.SelectedIndex = a.TakeTurns ? 2 : a.Foreground ? 1 : 0;
             overlayEnabled.Checked = a.OverlayEnabled;
+            lightGame.Checked = a.LightGame;
         }
 
         loading = false;
@@ -2632,6 +2729,9 @@ public class MainForm : Form
         if (loading || Selected == null)
             return;
         var a = Selected;
+        a.Clicking = false;
+        a.ClickRevision++;
+        a.DeliveryStatus = "Stopped: settings changed";
         try
         {
             a.Place = Api.Place(game.Text);
@@ -2649,8 +2749,10 @@ public class MainForm : Form
         a.Button = button.SelectedIndex;
         a.Double = kind.SelectedIndex == 1;
         a.Current = current.Checked;
-        a.Foreground = foreground.Checked;
+        a.Foreground = clickMode.SelectedIndex == 1;
+        a.TakeTurns = clickMode.SelectedIndex == 2;
         a.OverlayEnabled = overlayEnabled.Checked;
+        a.LightGame = lightGame.Checked;
         try
         {
             Store.Save(accounts);
@@ -2841,7 +2943,7 @@ public class MainForm : Form
         return account.Process != null && !SafeExited(account.Process);
     }
 
-    long RequiredMemoryMB()
+    long LargestClientPrivateMB()
     {
         long estimate = 1400;
         foreach (var account in accounts)
@@ -2851,7 +2953,7 @@ public class MainForm : Form
                 if (Running(account))
                 {
                     account.Process.Refresh();
-                    estimate = Math.Max(estimate, account.Process.WorkingSet64 / 1048576);
+                    estimate = Math.Max(estimate, account.Process.PrivateMemorySize64 / 1048576);
                 }
             }
             catch
@@ -2859,7 +2961,23 @@ public class MainForm : Form
             }
         }
 
-        return estimate + 1024;
+        // Include unlinked clients too; their memory still contributes to pressure.
+        foreach (var process in Process.GetProcessesByName("RobloxPlayerBeta"))
+            using (process)
+                try { estimate = Math.Max(estimate, process.PrivateMemorySize64 / 1048576); }
+                catch { }
+
+        return estimate;
+    }
+
+    bool HasLaunchHeadroom()
+    {
+        foreach (var account in accounts)
+        {
+            var window = Native.Window(account);
+            if (window != IntPtr.Zero && Native.IsHungAppWindow(window)) return false;
+        }
+        return GameMemoryBudget.CanLaunch(AvailableMemory(), AvailableCommit(), LargestClientPrivateMB());
     }
 
     internal async Task RunBatch(Account[] targets, long place)
@@ -2921,7 +3039,7 @@ public class MainForm : Form
                     continue;
                 }
 
-                if (AvailableMemory() < RequiredMemoryMB())
+                if (!HasLaunchHeadroom())
                 {
                     for (int next = index; next < targets.Length; next++)
                         if (!Running(targets[next]))
@@ -2944,6 +3062,17 @@ public class MainForm : Form
                 else
                 {
                     await Launch(account, true);
+                    if (account.LaunchStatus.StartsWith("Paused", StringComparison.Ordinal))
+                    {
+                        for (int next = index; next < targets.Length; next++)
+                            if (!Running(targets[next]))
+                            {
+                                targets[next].WantRun = false;
+                                targets[next].LaunchStatus = "Paused — resource headroom";
+                                paused++;
+                            }
+                        break;
+                    }
                     ready = false;
                     for (int wait = 0; wait < 48 && !closing && generation == launchGeneration; wait++)
                     {
@@ -3003,7 +3132,7 @@ public class MainForm : Form
 
     internal static void ClearRuntime(Account account)
     {
-        account.Clicking = account.WantRun = account.Launching = false;
+        account.Clicking = account.WantRun = account.Launching = account.PreparingRejoin = false;
         account.Failures = account.Count = 0;
         account.NextClick = account.NextLaunch = account.Started = DateTime.MinValue;
         account.LinkedProcessId = 0;
@@ -3167,10 +3296,47 @@ public class MainForm : Form
                 return;
             if (place <= 0)
                 throw new Exception("Select a valid game before launching.");
-            if (a.Process != null)
-                a.Process.Dispose();
-            a.Process = StartPlayer(player, Api.LaunchUri(ticket, place));
-            RememberWindowLink(a);
+            if (!HasLaunchHeadroom())
+            {
+                a.WantRun = false;
+                a.LaunchStatus = "Paused — memory headroom";
+                SetStatus("Launch paused: low RAM/commit headroom or an existing game is unresponsive. Let games settle or free memory before retrying.");
+                return;
+            }
+            LightGameSettings settings;
+            using (var request = CancellationTokenSource.CreateLinkedTokenSource(launchRequests.Token, cancellation))
+            using (settings = await PrepareGameSettings(a, request.Token))
+            {
+                if (closing || generation != launchGeneration || !a.WantRun || !accounts.Contains(a)) return;
+                request.Token.ThrowIfCancellationRequested();
+                if (a.Process != null) a.Process.Dispose();
+                a.Process = StartPlayer(player, Api.LaunchUri(ticket, place));
+                a.GraphicsRestoredAfterExit = false;
+                a.Started = DateTime.UtcNow;
+                a.NextLaunch = DateTime.UtcNow.AddSeconds(30);
+                RememberWindowLink(a);
+                // Roblox reads its preferences during startup. Keep the scoped values
+                // until the real window appears; never resize or close another client.
+                if (settings != null && a.Process != null)
+                {
+                    for (int attempt = 0; attempt < 80 && !SafeExited(a.Process); attempt++)
+                    {
+                        var window = Native.Window(a);
+                        if (window != IntPtr.Zero)
+                        {
+                            await Task.Delay(750, request.Token);
+                            if (a.LightGame && !closing)
+                            {
+                                Rectangle area = Screen.FromHandle(window).WorkingArea;
+                                var size = new Size(Math.Min(680, area.Width), Math.Min(420, area.Height));
+                                Native.PlaceWindowAsync(window, new Rectangle(area.Left + (area.Width - size.Width) / 2, area.Top + (area.Height - size.Height) / 2, size.Width, size.Height));
+                            }
+                            break;
+                        }
+                        await Task.Delay(250, request.Token);
+                    }
+                }
+            }
             try
             {
                 Store.Save(accounts);
@@ -3179,15 +3345,13 @@ public class MainForm : Form
             {
             }
 
-            a.Started = DateTime.UtcNow;
-            a.NextLaunch = DateTime.UtcNow.AddSeconds(30);
             a.LaunchStatus = "Starting game...";
-            SetStatus("Launch requested for " + a.Name + ". Confirm its game window opens.");
+            SetStatus(settings != null && settings.RestoreFailed ? "Game launch requested; Roblox preferences could not be restored yet. Recovery data was kept. Restart the launcher before another launch." : "Launch requested for " + a.Name + (a.LightGame ? " with the light preset. Use Focus selected for a larger view, or Back to small." : " with your normal Roblox preferences."));
         }
         catch (OperationCanceledException)
         {
             a.WantRun = false;
-            a.LaunchStatus = "Cancelled";
+            a.LaunchStatus = a.Process != null && !SafeExited(a.Process) ? "Game running — automation stopped" : "Cancelled";
         }
         catch (Exception ex)
         {
@@ -3240,17 +3404,59 @@ public class MainForm : Form
             return;
         }
 
-        a.Clicking = true;
+        BeginAccountClicks(a);
+    }
+
+    internal void BeginAccountClicks(Account account)
+    {
+        if (account.TakeTurns && !StopHotkeyReady)
+        {
+            account.Clicking = false;
+            account.DeliveryStatus = "Blocked: F8 stop shortcut is unavailable";
+            SetStatus("Take turns requires the F8 stop shortcut. Close the other app that has F8 registered and reopen this launcher, or choose a mode that does not switch focus.");
+            return;
+        }
+        account.ClickRevision++;
+        account.Count = account.SkippedClicks = 0;
+        account.NextClick = DateTime.UtcNow;
+        account.DeliveryStatus = account.TakeTurns ? "Waiting for focus turn" : account.Foreground ? "Waiting for active game" : "Background mode; verify in-game";
+        account.Clicking = true;
         tick.Interval = 50;
-        a.Count = 0;
-        a.NextClick = DateTime.UtcNow;
-        SetStatus("Autoclicker enabled for " + a.Name + ". F8 stops all clicking. Confirm the game accepts them.");
+        SetStatus(account.TakeTurns ? "Take turns enabled for " + account.Name + ": mouse and focus will switch. F8 or Focus/Back stops all clicks." : "Autoclicker enabled for " + account.Name + ". Background messages may be ignored; choose Take turns if needed. F8 stops all.");
+    }
+
+    internal void StartCheckedClickers()
+    {
+        int started = 0, skipped = 0;
+        foreach (var account in accounts.Where(a => a.IncludeInOverview))
+        {
+            if (ClickWindow(account) == IntPtr.Zero || account.Interval < 100)
+            {
+                account.DeliveryStatus = "Not started: launch/link game and set interval >= 100 ms";
+                skipped++;
+                continue;
+            }
+            BeginAccountClicks(account);
+            if (account.Clicking) started++; else skipped++;
+        }
+        SetStatus(started + " account clicker(s) started; " + skipped + " skipped. Each uses its own saved settings. F8 stops all; Focus/Back pauses for manual play.");
     }
 
     void StopClicks()
     {
+        ClickDelivery.ReleaseHeldInput();
         foreach (var a in accounts)
+        {
             a.Clicking = false;
+            a.ClickRevision++;
+            a.DeliveryStatus = "Stopped";
+        }
+        clickRequests.Cancel();
+        if (!closing && !IsDisposed)
+        {
+            clickRequests.Dispose();
+            clickRequests = new CancellationTokenSource();
+        }
         if (!closing && !IsDisposed) tick.Interval = 1000;
         SetStatus("All autoclickers stopped.");
     }
@@ -3285,7 +3491,7 @@ public class MainForm : Form
 
     internal async Task Tick()
     {
-        if (busy)
+        if (busy || closing || IsDisposed)
             return;
         busy = true;
         try
@@ -3293,7 +3499,12 @@ public class MainForm : Form
             DateTime now = DateTime.UtcNow;
             foreach (var a in accounts.ToArray())
             {
-                IntPtr h = a.Clicking ? Native.Window(a) : IntPtr.Zero;
+                if (a.Process != null && SafeExited(a.Process) && !a.GraphicsRestoredAfterExit)
+                {
+                    a.GraphicsRestoredAfterExit = LightGameSettings.Recover(LightGameSettings.SettingsPath, Path.Combine(Store.Root, "light-game-settings.json"));
+                }
+                IntPtr h = a.Clicking ? ClickWindow(a) : IntPtr.Zero;
+                if (a.Clicking && h == IntPtr.Zero) a.DeliveryStatus = "Waiting for game window";
                 if (a.Clicking && h != IntPtr.Zero && now >= a.NextClick)
                 {
                     int x = a.X, y = a.Y;
@@ -3307,17 +3518,26 @@ public class MainForm : Form
                         }
                     }
 
-                    if (a.Foreground ? Native.RealClick(h, x, y, a.Button, a.Double) : Native.Click(h, x, y, a.Button, a.Double))
+                    int revision = a.ClickRevision;
+                    Func<bool> enabled = () => !closing && !IsDisposed && a.Clicking && a.ClickRevision == revision && accounts.Contains(a) && ClickWindow(a) == h;
+                    var outcome = await ClickDelivery.Deliver(h, x, y, a.Button, a.Double, a.TakeTurns ? 2 : a.Foreground ? 1 : 0, clickRequests.Token, enabled);
+                    if (!enabled()) continue;
+                    a.DeliveryStatus = outcome.Status;
+                    if (outcome.Sent)
                     {
                         a.Count++;
                         if (a.Repeat > 0 && a.Count >= a.Repeat)
+                        {
                             a.Clicking = false;
+                            a.DeliveryStatus = "Repeat count complete";
+                        }
                     }
+                    else a.SkippedClicks++;
 
-                    a.NextClick = now.AddMilliseconds((double)Math.Max(100, a.Interval));
+                    a.NextClick = DateTime.UtcNow.AddMilliseconds((double)Math.Max(100, a.Interval));
                 }
 
-                if (!batchBusy && !resetting && a.WantRun && a.Rejoin && !a.Launching && now >= a.NextLaunch && (a.Process == null || SafeExited(a.Process)))
+                if (!batchBusy && !resetting && a.WantRun && a.Rejoin && !a.Launching && !a.PreparingRejoin && now >= a.NextLaunch && (a.Process == null || SafeExited(a.Process)))
                 {
                     if (a.Process != null)
                     {
@@ -3335,12 +3555,11 @@ public class MainForm : Form
                         a.Clicking = false;
                         SetStatus(a.Name + ": repeated early exits; automatic relaunch stopped.");
                     }
-                    else if (AvailableMemory() < RequiredMemoryMB())
+                    else if (!HasLaunchHeadroom())
                     {
                         a.LaunchStatus = "Paused — low memory"; a.NextLaunch = DateTime.UtcNow.AddSeconds(15);
                     }
-                    else if (await EnsureMulti()) await Launch(a, false);
-                    else a.NextLaunch = DateTime.UtcNow.AddSeconds(15);
+                    else BeginRelaunch(a);
                 }
             }
 
@@ -3351,7 +3570,7 @@ public class MainForm : Form
                     list.Invalidate();
                 var a = Selected;
                 UpdateAccountSummary();
-                string nextStatus = a == null ? "Select or add an account." : a.Name + " — " + (a.Clicking ? "CLICKING" : "stopped") + " | click sequences sent: " + a.Count + " | " + (Native.Window(a) != IntPtr.Zero ? "window detected" : "no game window") + "\nSent clicks do not confirm that the game accepted input.";
+                string nextStatus = a == null ? "Select or add an account." : a.Name + " — " + (a.Clicking ? "ON" : "stopped") + " | " + a.Count + " sent | " + a.SkippedClicks + " skipped\n" + a.DeliveryStatus + ". Sending is not proof the game accepted it.";
                 if (clickStatus.Text != nextStatus)
                 {
                     clickStatus.Text = nextStatus;
@@ -3373,6 +3592,21 @@ public class MainForm : Form
         ShowAll(false);
     }
 
+    async void BeginRelaunch(Account account)
+    {
+        account.PreparingRejoin = true;
+        account.NextLaunch = DateTime.UtcNow.AddSeconds(15);
+        int generation = launchGeneration;
+        try
+        {
+            if (await EnsureMulti())
+                if (!closing && generation == launchGeneration && account.WantRun && accounts.Contains(account))
+                    await Launch(account, false);
+        }
+        catch { account.WantRun = false; SetStatus("Automatic relaunch stopped after an error. Other accounts' clickers were kept independent."); }
+        finally { account.PreparingRejoin = false; }
+    }
+
     protected override void WndProc(ref Message m)
     {
         if (m.Msg == 0x312 && m.WParam == new IntPtr(1))
@@ -3388,6 +3622,9 @@ public class MainForm : Form
             launchGeneration++;
             launchRequests.Cancel();
             launchRequests.Dispose();
+            clickRequests.Cancel();
+            ClickDelivery.ReleaseHeldInput();
+            clickRequests.Dispose();
             CloseAccountBrowsers();
             tick.Dispose();
             overlayTimer.Dispose();
@@ -3662,6 +3899,9 @@ public static class Tests
             VerifyNonBlockingLayout(results);
             VerifySessionResetAndBatch(results);
             VerifyMemoryMode(results);
+            VerifyIndependentClickers(results);
+            LightGameSettingsTests.Verify(results, task => Finish(task));
+            VerifyFocusAndSmallWindows(results);
             Store.Save(new List<Account> { new Account { Id = 99, Name = "DemoAccount", Cookie = "test-only-session" } });
             using (var f = new MainForm())
             {
@@ -3853,6 +4093,8 @@ public static class Tests
             form.VerifyPlayer = p => true;
             int starts = 0;
             form.StartPlayer = (p, uri) => { starts++; return null; };
+            form.PrepareGameSettings = (a, c) => Task.FromResult<LightGameSettings>(null);
+            form.AvailableMemory = form.AvailableCommit = () => long.MaxValue;
             var ticket = new TaskCompletionSource<string>();
             form.RequestTicket = a => ticket.Task;
             using (var cancellation = new CancellationTokenSource())
@@ -3949,7 +4191,8 @@ public static class Tests
             form.accounts.Add(a);
             form.FindPlayer = () => "test-player";
             form.VerifyPlayer = p => true;
-            form.PrepareLaunchOverride = () => Task.FromResult(true); form.AvailableMemory = () => long.MaxValue;
+            form.PrepareLaunchOverride = () => Task.FromResult(true); form.AvailableMemory = form.AvailableCommit = () => long.MaxValue;
+            form.PrepareGameSettings = (account, c) => Task.FromResult<LightGameSettings>(null);
             int starts = 0;
             form.StartPlayer = (p, u) =>
             {
@@ -4143,7 +4386,7 @@ public static class Tests
             };
             form.accounts.AddRange(targets);
             form.PrepareLaunchOverride = () => Task.FromResult(true);
-            form.AvailableMemory = () => long.MaxValue;
+            form.AvailableMemory = form.AvailableCommit = () => long.MaxValue;
             form.BatchDelayMilliseconds = 0;
             var order = new List<long>();
             form.BatchLaunchOverride = account =>
@@ -4174,6 +4417,174 @@ public static class Tests
         }
 
         results.Add("PASS: real lock collisions recover without taking over another handle; idle cleanup guards; reset preserves account settings; sequential batches report failures, reject overlap, cancel, and pause for memory");
+    }
+
+    static void VerifyIndependentClickers(List<string> results)
+    {
+        Check(new Account().Double, "new accounts default to double-click");
+        string legacy = "[{\"Id\":7,\"Name\":\"Legacy demo\",\"Cookie\":\"dummy-legacy\",\"Double\":false,\"Interval\":750,\"Button\":1,\"Repeat\":9}]";
+        Directory.CreateDirectory(Store.Root);
+        File.WriteAllBytes(Path.Combine(Store.Root, "accounts.dat"), Store.Seal(Encoding.UTF8.GetBytes(legacy)));
+        var upgraded = Store.Load().Single();
+        Check(upgraded.Double && upgraded.ClickOptionsVersion == 1 && upgraded.Id == 7 && upgraded.Cookie == "dummy-legacy" && upgraded.Interval == 750 && upgraded.Button == 1 && upgraded.Repeat == 9, "legacy accounts adopt double-click without changing credentials or other click settings");
+        upgraded.Double = false;
+        Store.Save(new List<Account> { upgraded });
+        Check(!Store.Load().Single().Double, "a later explicit Single choice survives reload");
+        using (var form = new MainForm())
+        {
+            form.StopHotkeyReady = true; // Test adapters never move the system mouse.
+            Field<System.Windows.Forms.Timer>(form, "tick").Stop();
+            Field<System.Windows.Forms.Timer>(form, "overlayTimer").Stop();
+            form.accounts.Clear();
+            var first = new Account { Id = 1, Name = "Click one", TakeTurns = true, Double = false, Interval = 1000, Repeat = 3, X = 33, Y = 44 };
+            var second = new Account { Id = 2, Name = "Click two", TakeTurns = true, Interval = 5000, Button = 1, Double = true, X = 70, Y = 80 };
+            form.accounts.AddRange(new[] { first, second });
+            IntPtr one = new IntPtr(101), two = new IntPtr(202), front = IntPtr.Zero;
+            var events = new List<string>();
+            form.ClickWindow = account => account == first ? one : two;
+            var delivery = new AccountClickDelivery
+            {
+                Foreground = () => front,
+                Focus = window => { events.Add("focus:" + window); front = window; return true; },
+                Valid = (window, x, y) => window == one || window == two,
+                Uncovered = (window, x, y) => true,
+                PointerAtTarget = (window, x, y) => true,
+                MovePointer = (window, x, y) => events.Add("move:" + window + ":" + x + ":" + y),
+                MouseButton = flags => { events.Add("button:" + front + ":" + flags); return true; },
+                UserHoldingButton = button => false,
+                Post = (window, message, w, l) => { events.Add("post:" + window + ":" + message); return true; },
+                Wait = (milliseconds, cancellation) => { cancellation.ThrowIfCancellationRequested(); events.Add("wait:" + milliseconds); return Task.FromResult(true); }
+            };
+            form.ClickDelivery = delivery;
+            form.StopHotkeyReady = false;
+            form.BeginAccountClicks(first);
+            Check(!first.Clicking && first.DeliveryStatus.Contains("F8"), "focus-turn automation requires an available emergency stop");
+            form.StopHotkeyReady = true;
+            form.StartCheckedClickers();
+            var list = Field<ListBox>(form, "list");
+            list.Items.Clear(); list.Items.AddRange(new object[] { first, second });
+            list.SelectedIndex = 0; list.SelectedIndex = 1;
+            Check(first.Clicking && second.Clicking, "selecting another account for editing does not stop other clickers");
+            Finish(form.Tick());
+            Check(first.Count == 1 && second.Count == 1 && first.Clicking && second.Clicking, "both per-account clickers continue after their first completed click");
+            Check(events.IndexOf("focus:101") < events.IndexOf("button:101:2") && events.Contains("wait:300") && events.Contains("wait:100"), "focus and settle occur before a frame-length mouse press");
+            Check(events.Contains("move:101:33:44") && events.Contains("move:202:70:80") && events.Count(s => s == "button:202:8") == 2, "different positions, buttons and double-clicks remain account-specific");
+            Check(first.NextClick < second.NextClick && second.Repeat == 0, "intervals and unlimited repeat remain independent");
+            for (int count = 0; count < 2; count++)
+            {
+                first.NextClick = DateTime.UtcNow.AddSeconds(-1);
+                Finish(form.Tick());
+            }
+            Check(first.Count == 3 && !first.Clicking && second.Count == 1 && second.Clicking, "one account's repeat limit does not stop another account");
+            second.NextClick = DateTime.UtcNow.AddSeconds(-1);
+            Finish(form.Tick());
+            Check(second.Count == 2 && second.Clicking, "unlimited clicking sends more than one sequence");
+            var saved = Store.Json.Deserialize<List<Account>>(Store.Json.Serialize(new[] { first, second }));
+            Check(saved[0].TakeTurns && saved[1].Button == 1 && saved[1].Double && saved[0].Interval == 1000 && saved[1].Interval == 5000 && saved.All(a => !a.Clicking && a.Count == 0), "per-account options persist while runtime clicks reset on reload");
+
+            form.accounts.Remove(second);
+            first.TakeTurns = false; first.Foreground = true;
+            form.BeginAccountClicks(first); front = two; events.Clear();
+            Finish(form.Tick());
+            Check(first.Count == 0 && first.SkippedClicks == 1 && !events.Any(s => s.StartsWith("focus:") || s.StartsWith("button:")), "active-only mode skips inactive windows without counting focus as a click");
+            first.TakeTurns = true;
+            delivery.Focus = window => false;
+            first.NextClick = DateTime.UtcNow.AddSeconds(-1);
+            Finish(form.Tick());
+            Check(first.Count == 0 && first.DeliveryStatus.Contains("refused"), "focus refusal is reported and is not counted");
+            delivery.Focus = window => { front = window; return true; };
+            first.Foreground = false; first.TakeTurns = false;
+            form.BeginAccountClicks(first); events.Clear();
+            Finish(form.Tick());
+            Check(first.Count == 1 && events.Contains("post:101:513") && events.Contains("post:101:514") && !events.Any(s => s.StartsWith("button:")), "background mode posts only to the chosen native window");
+
+            first.TakeTurns = true;
+            form.BeginAccountClicks(first); front = one; events.Clear();
+            delivery.Wait = (milliseconds, cancellation) => milliseconds == 100 ? Task.Delay(10000, cancellation) : Task.FromResult(true);
+            Task pending = form.Tick();
+            Check(!pending.IsCompleted && events.Contains("button:101:2"), "a real-length press is pending without blocking the UI thread");
+            Native.PostMessage(form.Handle, 0x312, new IntPtr(1), IntPtr.Zero);
+            Application.DoEvents(); Finish(pending);
+            Check(!first.Clicking && first.Count == 0 && events.Contains("button:101:4"), "F8 cancels and releases an in-flight mouse press without counting it");
+
+            var held = new TaskCompletionSource<bool>();
+            delivery.Wait = (milliseconds, cancellation) => milliseconds == 100 ? held.Task : Task.FromResult(true);
+            form.BeginAccountClicks(first); events.Clear();
+            pending = form.Tick();
+            first.Clicking = false;
+            form.BeginAccountClicks(first);
+            held.SetResult(true); Finish(pending);
+            Check(first.Count == 0 && events.Contains("button:101:4"), "a stopped/restarted account cannot inherit a stale in-flight click");
+            first.Clicking = false;
+            Check(Marshal.SizeOf(typeof(Native.MouseInputEvent)) == 40, "64-bit Windows SendInput structure size");
+        }
+        using (var left = new ClickProbe())
+        using (var right = new ClickProbe())
+        using (var form = new MainForm())
+        {
+            Field<System.Windows.Forms.Timer>(form, "tick").Stop();
+            Field<System.Windows.Forms.Timer>(form, "overlayTimer").Stop();
+            var a = new Account { Name = "Local left", X = 10, Y = 10, Double = false, Repeat = 2 };
+            var b = new Account { Name = "Local right", X = 10, Y = 10, Button = 1, Double = true };
+            var leftHandle = left.Handle; var rightHandle = right.Handle;
+            form.accounts.Clear(); form.accounts.AddRange(new[] { a, b });
+            form.ClickWindow = account => account == a ? leftHandle : rightHandle;
+            form.BeginAccountClicks(a); form.BeginAccountClicks(b);
+            Finish(form.Tick());
+            Application.DoEvents();
+            Check(left.Down == 1 && left.Up == 1 && left.RightDown == 0 && right.RightDown == 2 && right.RightUp == 2 && right.Down == 0, "the real scheduler delivers independent native messages to both local test windows");
+            a.NextClick = DateTime.UtcNow.AddSeconds(-1);
+            Finish(form.Tick()); Application.DoEvents();
+            Check(a.Count == 2 && !a.Clicking && b.Count == 1 && b.Clicking && left.Down == 2 && left.Up == 2, "actual local-window input repeats beyond the first sequence without touching the other account");
+        }
+        results.Add("PASS: independent per-account buttons/positions/intervals/repeats; multiple unlimited clicks; focus-then-held-click sequencing; active-only/background isolation; focus failure; F8 release; stale-click cancellation. Native messages reached two local test windows; physical mouse input used test adapters, not Roblox.");
+    }
+
+    static void VerifyFocusAndSmallWindows(List<string> results)
+    {
+        using (var first = new ClickProbe())
+        using (var second = new ClickProbe())
+        {
+            first.ShowInTaskbar = second.ShowInTaskbar = false;
+            first.Opacity = second.Opacity = 0;
+            first.StartPosition = second.StartPosition = FormStartPosition.Manual;
+            Rectangle desktop = Screen.PrimaryScreen.WorkingArea;
+            first.Bounds = new Rectangle(desktop.Left + 40, desktop.Top + 150, Math.Min(900, desktop.Width - 80), Math.Min(650, desktop.Height - 200));
+            second.Bounds = new Rectangle(desktop.Left + 60, desktop.Top + 170, Math.Min(880, desktop.Width - 100), Math.Min(620, desktop.Height - 220));
+            first.Show(); second.Show(); Application.DoEvents();
+            Rectangle firstOriginal = first.Bounds, secondOriginal = second.Bounds;
+            var sources = new[] { new PreviewSource { Name = "Synthetic one", Window = first.Handle }, new PreviewSource { Name = "Synthetic two", Window = second.Handle } };
+            int pauses = 0;
+            using (var layout = new InteractiveLayoutForm(() => sources, () => pauses++, () => { }))
+            {
+                layout.DiagnosticMode = true;
+                layout.Opacity = 0;
+                layout.ShowInTaskbar = false;
+                layout.Show(); Application.DoEvents();
+                layout.RefreshLayout();
+                Until(() => first.Width <= 680 && second.Width <= 680, "small layout uses native compact game windows");
+                Rectangle small = first.Bounds;
+                Check(layout.FormBorderStyle == FormBorderStyle.FixedToolWindow && layout.Height < 200, "layout uses only a small toolbar, not a full-screen cover");
+                layout.FocusWindow(first.Handle);
+                Until(() => first.Width > small.Width, "Focus enlarges the native client window");
+                Check(layout.FocusedWindow == first.Handle && Native.GetAncestor(first.Handle, 2) == first.Handle && second.Width <= 680, "focused and background games remain real independent windows");
+                Native.Click(first.Handle, 10, 10, 0, false);
+                Application.DoEvents();
+                Check(first.Down == 1 && second.Down == 0, "the focused native window remains directly interactive");
+                layout.BackToSmall();
+                Until(() => first.Bounds == small, "Back restores the exact compact layout");
+                Check(pauses >= 2 && layout.FocusedWindow == IntPtr.Zero, "Focus and Back pause clickers before moving windows");
+                layout.FocusWindow(second.Handle);
+                sources = sources.Take(1).ToArray();
+                layout.RefreshLayout();
+                Until(() => second.Bounds == secondOriginal, "a window removed from layout is restored");
+                Check(layout.FocusedWindow == IntPtr.Zero, "removed focus returns safely to compact mode");
+                layout.Close();
+                Until(() => first.Bounds == firstOriginal, "closing the toolbar restores the original window size and position");
+                Check(!first.IsDisposed && !second.IsDisposed, "closing focus/layout never closes game windows");
+            }
+        }
+        results.Add("PASS: compact native windows stay directly interactive; Focus enlarges only the selected window; Back restores compact positions; removed focus and toolbar closure restore windows; clickers pause before moves");
     }
 
     static void VerifyNonBlockingLayout(List<string> results)
@@ -4321,20 +4732,33 @@ public sealed class WindowLayoutState
         }
     }
 
-    public bool MoveTo(Rectangle bounds)
+    public bool IsCurrent()
     {
-        if (!Native.IsWindow(Window))
-            return false;
+        if (!Native.IsWindow(Window)) return false;
+        uint id;
+        Native.GetWindowThreadProcessId(Window, out id);
+        if (id != processId) return false;
+        try
+        {
+            using (var process = Process.GetProcessById((int)id))
+                return !process.HasExited && process.StartTime.ToUniversalTime().Ticks == started;
+        }
+        catch { return false; }
+    }
+
+    public bool MoveTo(Rectangle bounds, bool allowLarger = false)
+    {
+        if (!IsCurrent()) return false;
         int originalWidth = original.NormalPosition.Right - original.NormalPosition.Left;
         int originalHeight = original.NormalPosition.Bottom - original.NormalPosition.Top;
-        if (originalWidth > 0 && originalHeight > 0)
+        if (!allowLarger && originalWidth > 0 && originalHeight > 0)
         {
             int width = Math.Min(bounds.Width, originalWidth), height = Math.Min(bounds.Height, originalHeight);
             bounds = new Rectangle(bounds.Left + (bounds.Width - width) / 2, bounds.Top + (bounds.Height - height) / 2, width, height);
         }
 
-        if (Native.IsIconic(Window) || original.ShowCommand == 3)
-            Native.ShowWindowAsync(Window, 9);
+        if (Native.IsIconic(Window) || Native.IsZoomed(Window))
+            Native.ShowWindowAsync(Window, 4); // Restore without stealing focus.
         return Native.PlaceWindowAsync(Window, bounds);
     }
 
@@ -4367,11 +4791,17 @@ public sealed class WindowLayoutState
 
 public class InteractiveLayoutForm : Form
 {
+    internal bool DiagnosticMode;
+    protected override bool ShowWithoutActivation { get { return DiagnosticMode; } }
     Func<PreviewSource[]> provider;
+    Action pauseClicks;
     Dictionary<IntPtr, WindowLayoutState> saved = new Dictionary<IntPtr, WindowLayoutState>();
     IntPtr[] current = new IntPtr[0];
     Rectangle previousArea;
     bool keep;
+    IntPtr focused;
+    ComboBox choice = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 170 };
+    PreviewSource[] choices = new PreviewSource[0];
     Label information = new Label
     {
         Dock = DockStyle.Top,
@@ -4385,6 +4815,7 @@ public class InteractiveLayoutForm : Form
     public InteractiveLayoutForm(Func<PreviewSource[]> sources, Action stopClicks, Action openLauncher)
     {
         provider = sources;
+        pauseClicks = stopClicks;
         Text = "Game layout — close this toolbar to restore windows";
         FormBorderStyle = FormBorderStyle.FixedToolWindow;
         MaximizeBox = false;
@@ -4393,14 +4824,14 @@ public class InteractiveLayoutForm : Form
         ShowInTaskbar = true;
         StartPosition = FormStartPosition.Manual;
         Font = new Font("Segoe UI", 9);
-        ClientSize = new Size(540, 76);
+        ClientSize = new Size(Math.Min(740, Screen.FromPoint(Cursor.Position).WorkingArea.Width - 12), 128);
         Rectangle screen = Screen.FromPoint(Cursor.Position).WorkingArea;
         Location = new Point(screen.Left + Math.Max(0, (screen.Width - Width) / 2), screen.Top + 4);
         var buttons = new FlowLayoutPanel
         {
             Dock = DockStyle.Fill,
             Padding = new Padding(5, 1, 0, 0),
-            WrapContents = false
+            WrapContents = true
         };
         Action<string, int, Action> add = (text, width, action) =>
         {
@@ -4416,6 +4847,13 @@ public class InteractiveLayoutForm : Form
             };
             buttons.Controls.Add(button);
         };
+        buttons.Controls.Add(choice);
+        add("Focus", 75, () =>
+        {
+            if (choice.SelectedIndex >= 0 && choice.SelectedIndex < choices.Length)
+                FocusWindow(choices[choice.SelectedIndex].Window);
+        });
+        add("Back to small", 115, BackToSmall);
         add("Restore & close", 130, () => Close());
         add("Keep layout", 110, () =>
         {
@@ -4433,7 +4871,8 @@ public class InteractiveLayoutForm : Form
             if (e.KeyCode == Keys.Escape)
             {
                 e.SuppressKeyPress = true;
-                Close();
+                if (focused != IntPtr.Zero) BackToSmall();
+                else Close();
             }
         };
         Shown += delegate
@@ -4453,14 +4892,30 @@ public class InteractiveLayoutForm : Form
         };
     }
 
-    void RefreshLayout()
+    internal void RefreshLayout()
     {
         if (IsDisposed)
             return;
-        var windows = provider().Select(s => s.Window).Where(h => h != IntPtr.Zero && Native.IsWindow(h)).Distinct().ToArray();
+        var sources = provider().Where(s => s.Window != IntPtr.Zero && Native.IsWindow(s.Window)).GroupBy(s => s.Window).Select(g => g.First()).ToArray();
+        var windows = sources.Select(s => s.Window).ToArray();
         Rectangle screen = Screen.FromControl(this).WorkingArea;
         Rectangle area = new Rectangle(screen.Left + 4, screen.Top + Height + 12, Math.Max(1, screen.Width - 8), Math.Max(1, screen.Height - Height - 16));
-        information.Text = windows.Length + " games · Play directly in each window · F8 stops clicks";
+        information.Text = focused == IntPtr.Zero ? windows.Length + " real game windows · Play directly · Select a game and Focus to enlarge it" : "Focused game · Play directly · Back to small returns to the compact layout";
+        if (!choices.Select(s => s.Window).SequenceEqual(windows))
+        {
+            IntPtr selected = choice.SelectedIndex >= 0 && choice.SelectedIndex < choices.Length ? choices[choice.SelectedIndex].Window : IntPtr.Zero;
+            choices = sources;
+            choice.Items.Clear();
+            choice.Items.AddRange(sources.Select(s => (object)s.Name).ToArray());
+            choice.SelectedIndex = Array.FindIndex(choices, s => s.Window == selected);
+            if (choice.SelectedIndex < 0 && choice.Items.Count > 0) choice.SelectedIndex = 0;
+        }
+        foreach (var closed in saved.Keys.Where(h => !windows.Contains(h)).ToArray())
+        {
+            saved[closed].Restore();
+            saved.Remove(closed);
+        }
+        if (focused != IntPtr.Zero && !windows.Contains(focused)) focused = IntPtr.Zero;
         if (current.SequenceEqual(windows) && previousArea == area)
             return;
         current = windows;
@@ -4477,8 +4932,39 @@ public class InteractiveLayoutForm : Form
                 saved.Add(windows[index], state);
             }
 
-            state.MoveTo(grid[index]);
+            if (windows[index] == focused)
+                state.MoveTo(area, true);
+            else
+            {
+                var cell = grid[index];
+                int width = Math.Min(680, cell.Width), height = Math.Min(420, cell.Height);
+                state.MoveTo(new Rectangle(cell.Left + (cell.Width - width) / 2, cell.Top + (cell.Height - height) / 2, width, height));
+            }
         }
+    }
+
+    internal IntPtr FocusedWindow { get { return focused; } }
+
+    internal void FocusWindow(IntPtr window)
+    {
+        pauseClicks();
+        RefreshLayout();
+        WindowLayoutState state;
+        if (!saved.TryGetValue(window, out state) || !state.IsCurrent()) return;
+        focused = window;
+        int index = Array.FindIndex(choices, s => s.Window == window);
+        if (index >= 0) choice.SelectedIndex = index;
+        previousArea = Rectangle.Empty;
+        RefreshLayout();
+        if (!DiagnosticMode) Native.SetForegroundWindow(window);
+    }
+
+    internal void BackToSmall()
+    {
+        pauseClicks();
+        focused = IntPtr.Zero;
+        previousArea = Rectangle.Empty;
+        RefreshLayout();
     }
 
     void RestoreWindows()

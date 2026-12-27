@@ -11,6 +11,7 @@ obj/
 
 # Saved sessions, temporary browser profiles, and local configuration
 accounts.dat*
+light-game-settings.json*
 login-*/
 browser-*/
 Cookies
